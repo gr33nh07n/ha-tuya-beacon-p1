@@ -5,7 +5,7 @@ import struct
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import ANY, AsyncMock, Mock, patch
 
 from homeassistant.components.light import ColorMode
 from homeassistant.exceptions import HomeAssistantError
@@ -81,6 +81,7 @@ class ActionTests(unittest.IsolatedAsyncioTestCase):
         self.device = B509Z2Device(hass, entry, AsyncMock(), 10)
         self.light = B509Z2Light(entry, self.device)
         self.light.async_write_ha_state = Mock()
+        self.device.activity.subscribe(self.light._on_activity)
         self.tx = self.device._async_transmit_frame = AsyncMock()
 
     def reply(self):
@@ -101,7 +102,9 @@ class ActionTests(unittest.IsolatedAsyncioTestCase):
         asyncio.get_running_loop().call_later(0.02, self.reply)
         await self.light.async_turn_on()
         self.assertEqual([c.args[1] for c in self.tx.await_args_list], [10, 0])
-        self.device.store.async_save.assert_awaited_once_with({"next_counter": 1})
+        self.device.store.async_save.assert_awaited_once_with(
+            {"next_counter": 1, "last_command": ANY}
+        )
 
     async def test_repeat_correction(self):
         self.tx.side_effect = lambda *args: self.reply()
@@ -136,7 +139,7 @@ class ActionTests(unittest.IsolatedAsyncioTestCase):
         self.device.store.async_save.assert_awaited_once_with({"next_counter": 11})
 
     async def test_preload_colour_before_switching(self):
-        self.light._is_on = True
+        self.device.activity.is_on = True
         await self.light.async_turn_on(hs_color=(210, 80), brightness=153)
         self.assertEqual(
             [c.args[2:4] for c in self.tx.await_args_list],
@@ -145,7 +148,7 @@ class ActionTests(unittest.IsolatedAsyncioTestCase):
         self.light.async_write_ha_state.assert_called_once()
 
     async def test_preload_white_before_switching(self):
-        self.light._is_on = True
+        self.device.activity.is_on = True
         self.light._color_mode = ColorMode.HS
         await self.light.async_turn_on(color_temp_kelvin=4250, brightness=128)
         self.assertEqual(
@@ -155,7 +158,7 @@ class ActionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.light.color_mode, ColorMode.COLOR_TEMP)
 
     async def test_no_switch_within_colour(self):
-        self.light._is_on = True
+        self.device.activity.is_on = True
         self.light._color_mode = ColorMode.HS
         await self.light.async_turn_on(hs_color=(120, 100))
         self.assertEqual(
@@ -163,7 +166,7 @@ class ActionTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_failed_preload_leaves_mode_unchanged(self):
-        self.light._is_on = True
+        self.device.activity.is_on = True
         self.tx.side_effect = TimeoutError()
         with self.assertRaises(HomeAssistantError):
             await self.light.async_turn_on(hs_color=(120, 100))

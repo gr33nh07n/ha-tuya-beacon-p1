@@ -6,7 +6,7 @@ import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import ANY, AsyncMock, Mock, patch
 
 import voluptuous as vol
 from homeassistant.components.light import ColorMode
@@ -162,7 +162,7 @@ class SettingsTests(BulbTests):
         self.make_bulb(
             warm_kelvin=2700, cool_kelvin=5700, reverse_temperature=True, slider_window_ms=0
         )
-        self.light._is_on = True
+        self.device.activity.is_on = True
         self.assertEqual(self.light.min_color_temp_kelvin, 2700)
         self.assertEqual(self.light.max_color_temp_kelvin, 5700)
         await self.light.async_turn_on(color_temp_kelvin=3450)
@@ -235,7 +235,8 @@ class StateTests(BulbTests):
 class SliderTests(BulbTests):
     def setUp(self):
         super().setUp()
-        self.light._is_on = True
+        self.device.activity.is_on = True
+        self.device.activity.subscribe(self.light._on_activity)
 
     async def test_multiple_sliders_latest_mode_wins(self):
         await asyncio.gather(
@@ -276,7 +277,10 @@ class SliderTests(BulbTests):
                 ("brightness", 505),
                 ("bootstrap", None),
                 ("on", None),
+                # Recovery makes the previous white mode uncertain.
+                ("temperature", 1000),
                 ("brightness", 1000),
+                ("work_mode", 0),
             ],
         )
 
@@ -293,7 +297,7 @@ class SliderTests(BulbTests):
 
     async def test_merge_disabled(self):
         self.make_bulb(slider_window_ms=0)
-        self.light._is_on = True
+        self.device.activity.is_on = True
         await asyncio.gather(
             self.light.async_turn_on(brightness=1), self.light.async_turn_on(brightness=255)
         )
@@ -415,7 +419,7 @@ class CountdownTests(BulbTests):
         self.assertEqual(self.sensor.native_value, 86400)
         self.assertEqual(self.sensor.extra_state_attributes, {"finishes_at": end})
         self.store.async_save.assert_awaited_once_with(
-            {"next_counter": 9, "timer_end": end, "timer_seconds": 86400}
+            {"next_counter": 9, "timer_end": end, "timer_seconds": 86400, "last_command": ANY}
         )
         self.assertEqual(self.schedule.call_args.args[1], 30)
         self.assertEqual(self.number.unique_id, "test_countdown")
@@ -445,7 +449,10 @@ class CountdownTests(BulbTests):
         self.assertIsNone(self.device.timer._cancel)
         self.assertEqual(self.tx.await_count, 2)
         self.store.async_delay_save.assert_called_once()
-        self.assertEqual(self.store.async_delay_save.call_args.args[0](), {"next_counter": 9})
+        self.assertEqual(
+            self.store.async_delay_save.call_args.args[0](),
+            {"next_counter": 9, "last_command": ANY},
+        )
         self.assertEqual(self.store.async_save.await_count, 1)
 
     async def test_replacement_then_cancel(self):
@@ -469,7 +476,7 @@ class CountdownTests(BulbTests):
         self.assertFalse(self.device.timer.expired)
         self.assertEqual(self.sent()[-1], ("countdown", 0))
         self.assertEqual(self.tx.await_count, 5)
-        self.store.async_save.assert_awaited_with({"next_counter": 12})
+        self.store.async_save.assert_awaited_with({"next_counter": 12, "last_command": ANY})
 
     async def test_cancel_without_local_timer(self):
         await self.number.async_set_native_value(0)
@@ -484,7 +491,7 @@ class CountdownTests(BulbTests):
         self.assertFalse(self.light.is_on)
         self.assertEqual(self.number.native_value, 0)
         self.assertIsNone(self.device.timer.end)
-        self.store.async_save.assert_awaited_with({"next_counter": 11})
+        self.store.async_save.assert_awaited_with({"next_counter": 11, "last_command": ANY})
         await self.light.async_turn_off()
         self.assertEqual(self.sent()[-1], ("off", None))
 

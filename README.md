@@ -4,7 +4,66 @@ Local, cloud-free Home Assistant custom integration for **Tuya Beacon P1** smart
 
 Unlike standard Tuya BLE devices (supported by `ha_tuya_ble`), Tuya Beacon P1 bulbs do **not** use GATT connections. They communicate via encrypted, connectionless BLE advertisements (XXTEA + CRC-8).
 
-## Shared wall switches in 0.9.1
+## Reliability and device information in 0.9.3
+
+### Correct the display or recover the bulb
+
+Open the bulb under **Settings → Devices & services**.
+
+- If you can see the light and the display is wrong, press **Mark as on** or
+  **Mark as off**. This changes the state in Home Assistant only. It preserves
+  brightness, colour and the timer. Existing automations can still react to
+  a state change.
+- To send a recovery command, press **Resynchronise and turn on after power
+  loss**. After the radio sequence succeeds, the light shows an assumed on
+  state. The bulb usually sends no acknowledgement.
+- When **Mains power** shows **Likely off**, the integration rejects radio
+  commands. Check the switch and wait for reception to resume. The integration
+  never queues a failed command for later. **Unknown** still permits control.
+
+After a detected bulb restart the integration stops any old local countdown.
+**Time remaining** shows zero with `interrupted_by_restart` set to true.
+The integration cannot tell whether the bulb kept its timer. Set or cancel
+the timer explicitly to clear this warning. A simple loss of reception leaves
+an active countdown intact.
+
+After a restart or manual recovery, the next brightness, colour or temperature
+adjustment sends the requested settings before selecting the correct mode.
+The integration sends nothing automatically when mains power returns.
+
+### Read the device page
+
+| Sensor | Meaning |
+|---|---|
+| Light state source | The last reason for the displayed on or off state. This includes a command, correction, timer, restart estimate, bulb report or saved state. |
+| Last command sent | The last complete action successfully transmitted for this bulb. The `completed_at` attribute records when the action finished. |
+| Last command duration | Seconds from the start of that action through its last reply wait. Includes all frames and retries. Excludes queue and slider merge time. |
+| Sibling status | Whether the selected light is available. Its own on or off state does not affect this value. |
+| Last power interruption | Estimated start of the last interruption detected from a restart heartbeat. |
+| Last interruption duration | Estimated seconds without power. The attributes show the full heartbeat gap and the first returning heartbeat time. |
+| Estimated power cycles today | Detected restarts since local midnight. Counts each detected restart once, even across an entry reload. |
+| Best Bluetooth receiver | The strongest recent verified local adapter or proxy. Its `rssi_dbm` attribute gives the signal strength. |
+| Bluetooth reception quality | A grade for that incoming signal. Excellent starts at −65 dBm, good at −75 dBm and fair at −85 dBm. Weaker signals are poor. |
+
+The receiver comparison runs every 15 seconds. Readings expire after 90 seconds.
+Signal strength measures reception at the scanner. A successful send means the
+local radio advertised the command. Neither measurement confirms the light output.
+Corrections and failed actions leave the last completed command unchanged.
+
+The interruption sensors need a configured sibling. Each new estimate uses a
+large jump in the Beacon heartbeat sequence. The estimate allows 10 seconds
+between each switch operation and the nearest heartbeat, based on a typical
+20-second heartbeat interval. The duration stays unknown for gaps of 20 seconds
+or less. Missed packets and Home Assistant downtime can increase the estimate.
+No sensor measures voltage or watts.
+
+The integration saves command history, the most recent interruption and
+limited heartbeat evidence locally. It can compare a fresh heartbeat with a
+baseline up to three minutes old, or up to 24 hours old after both signals
+were lost. A changed sibling discards previous switch evidence. Saved
+evidence alone never declares the bulb online or changes the light on startup.
+
+## Shared wall switches
 
 Open the bulb's device page. Under **Sensors**, **Mains power** estimates
 whether the fitting has power. A bulb can be powered while its light is off.
@@ -39,7 +98,8 @@ With the setting enabled, a likely power cut changes the assumed light state
 to off. The integration checks for a large forward jump in the incoming
 heartbeat sequence when power returns. This can detect a brief interruption
 even if the other bulb still reports off. The other bulb must be available
-or return within 90 seconds of the restart heartbeat. If the sequence
+or return within five minutes of the restart heartbeat while fresh heartbeats
+continue. A new loss of reception cancels the pending change. If the sequence
 continues normally after both links fail, the previous light state resumes.
 
 The light's `power_source` attribute shows how the integration set its
@@ -50,7 +110,7 @@ expiry takes priority over a pending recovery.
 The integration never sends a command in response to the shared switch.
 It keeps each bulb's power controls, brightness and colour independent.
 The estimate cannot confirm the actual light output or detect every restart.
-It needs live observations from the same Home Assistant session.
+It requires a fresh heartbeat before it applies any saved switch evidence.
 
 ## Bulb settings introduced in 0.9.0
 
@@ -106,7 +166,7 @@ hardware countdown automatically.
 
 At expiry, Home Assistant assumes the light switched off. The display
 cannot prove that the bulb received the command. A lost transmission,
-a mains power cut or another controller can change the outcome.
+an undetected mains power cut or another controller can change the outcome.
 
 ### Moving the sliders
 

@@ -16,7 +16,6 @@ from homeassistant.helpers.restore_state import RestoredExtraData, RestoreEntity
 
 from . import B509Z2Device
 from .const import DOMAIN
-from .shared_switch import PowerEvent
 
 # The device serialises actions. Let overlapping slider services enter together.
 PARALLEL_UPDATES = 0
@@ -69,9 +68,7 @@ class B509Z2Light(LightEntity, RestoreEntity):
         self._device = device
         self._attr_unique_id = f"{entry.entry_id}_light"
         self._attr_device_info = device.device_info
-        self._is_on = False
-        self._power_source = "initial"
-        self._before_loss: bool | None = None
+        self._activity = device.activity
         self._color_mode = ColorMode.COLOR_TEMP
         self._brightness = 255
         self._color_temp_kelvin = self._settings.cool
@@ -97,12 +94,10 @@ class B509Z2Light(LightEntity, RestoreEntity):
                 extra = await self.async_get_last_extra_data()
                 values = extra.as_dict() if extra else previous.attributes
                 self._restore_values(values)
-                self._is_on = previous.state == STATE_ON and not self._device.timer.expired
-                self._power_source = "timer" if self._device.timer.expired else "restored"
-        if self._settings.sibling:
-            self.async_on_remove(self._device.mains.subscribe(self._mains_changed))
+                if self._activity.source == "initial":
+                    self._activity.set_power(previous.state == STATE_ON, "restored")
+        self.async_on_remove(self._activity.subscribe(self._on_activity))
         self.async_on_remove(self._device.add_dp_listener(self._handle_dp_update))
-        self.async_on_remove(self._device.timer.subscribe(self._timer_changed))
 
     def _restore_values(self, values: dict[str, Any]) -> None:
         """Ignore incomplete or invalid preferences from an older install."""
@@ -127,46 +122,21 @@ class B509Z2Light(LightEntity, RestoreEntity):
     @property
     def extra_state_attributes(self) -> dict[str, str] | None:
         if self._settings.sibling:
-            return {"power_source": self._power_source}
+            return {"power_source": self._activity.source}
         return None
 
     @callback
-    def _mains_changed(self, event: PowerEvent | None) -> None:
-        """Change the estimate only. Never send frames or copy another light's settings."""
-        if event is None:
-            return
-        if event == "lost":
-            self._before_loss = self._is_on
-            self._is_on = False
-        elif event == "resume":
-            if self._before_loss is None:
-                return
-            self._is_on = self._before_loss
-        else:
-            self._is_on = True
-        self._power_source = "shared_switch" if event != "resume" else "previous"
-        self._attr_assumed_state = True
-        self.async_write_ha_state()
-
-    def _set_power(self, on: bool, source: str) -> None:
-        self._device.mains.override(reset=source != "command")
-        self._before_loss = None
-        self._is_on = on
-        self._power_source = source
-        self._attr_assumed_state = source != "bulb"
-        self.async_write_ha_state()
-
-    @callback
-    def _timer_changed(self, expired: bool) -> None:
-        if expired:
-            self._set_power(False, "timer")
+    def _on_activity(self, topic: str) -> None:
+        if topic == "power":
+            self._attr_assumed_state = self._activity.source != "bulb"
+            self.async_write_ha_state()
 
     @callback
     def _handle_dp_update(self, dp_id: int, dp_type: int, dp_data: bytes) -> None:
         """Apply a decoded Tuya P1 DP upload report to Home Assistant state."""
         updated = False
         if dp_id == 1 and dp_type == 1 and len(dp_data) == 1:
-            self._set_power(dp_data[0] != 0, "bulb")
+            self._activity.set_power(dp_data[0] != 0, "bulb")
             return
         elif dp_id == 2 and dp_type == 4 and len(dp_data) == 1:
             if dp_data[0] == 0:
@@ -192,6 +162,8 @@ class B509Z2Light(LightEntity, RestoreEntity):
             self._color_mode = ColorMode.HS
             updated = True
         if updated:
+            if dp_id == 2:
+                self._activity.mode_uncertain = False
             # A colour or level report does not confirm the inferred power state.
             if not self._settings.sibling:
                 self._attr_assumed_state = False
@@ -200,7 +172,7 @@ class B509Z2Light(LightEntity, RestoreEntity):
     @property
     def is_on(self) -> bool:
         """Return power state."""
-        return self._is_on
+        return self._activity.is_on
 
     @property
     def color_mode(self) -> ColorMode:
@@ -269,11 +241,21 @@ class B509Z2Light(LightEntity, RestoreEntity):
 
     async def _apply(self, kwargs: dict[str, Any]) -> None:
         """Publish the new state only after all frames of this action succeed."""
+        if "hs_color" in kwargs:
+            command = "colour"
+        elif "color_temp_kelvin" in kwargs:
+            command = "temperature"
+        else:
+            command = "brightness" if "brightness" in kwargs else "turn_on"
+        with self._activity.measure(command):
+            await self._send_settings(kwargs)
+
+    async def _send_settings(self, kwargs: dict[str, Any]) -> None:
         brightness = kwargs.get("brightness")
         kelvin = kwargs.get("color_temp_kelvin")
         hs = kwargs.get("hs_color")
         level = self._brightness if brightness is None else max(1, min(255, int(brightness)))
-        if not self._is_on or (brightness is None and kelvin is None and hs is None):
+        if not self._activity.is_on or (brightness is None and kelvin is None and hs is None):
             await self._device.send_frame("on")
 
         if hs is not None or (
@@ -287,11 +269,14 @@ class B509Z2Light(LightEntity, RestoreEntity):
             await self._device.send_frame(
                 "color", (round(colour[0]) % 360, round(colour[1]), value)
             )
-            if self._color_mode != ColorMode.HS:
+            if self._color_mode != ColorMode.HS or self._activity.mode_uncertain:
                 await self._device.send_frame("work_mode", 1)
+                self._activity.mode_uncertain = False
             self._hs_color = colour
             self._color_mode = ColorMode.HS
         else:
+            if kelvin is None and brightness is not None and self._activity.mode_uncertain:
+                kelvin = self._color_temp_kelvin
             if kelvin is not None:
                 kelvin = self._settings.clamp(int(kelvin))
                 raw = self._settings.encode_temperature(kelvin)
@@ -299,19 +284,21 @@ class B509Z2Light(LightEntity, RestoreEntity):
             if brightness is not None:
                 await self._device.send_frame("brightness", round(10 + (level - 1) * 990 / 254))
             if kelvin is not None:
-                if self._color_mode != ColorMode.COLOR_TEMP:
+                if self._color_mode != ColorMode.COLOR_TEMP or self._activity.mode_uncertain:
                     await self._device.send_frame("work_mode", 0)
+                    self._activity.mode_uncertain = False
                 self._color_temp_kelvin = kelvin
                 self._color_mode = ColorMode.COLOR_TEMP
         if brightness is not None:
             self._brightness = level
-        self._set_power(True, "command")
+        self._activity.set_power(True, "command")
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off the light."""
         async with self._device.operation():
-            await self._device.send_frame("off")
-            self._set_power(False, "command")
-            if self._device.timer.end is not None:
-                await self._device.send_frame("countdown", 0)
-                self._device.timer.set_seconds(0)
+            with self._activity.measure("turn_off"):
+                await self._device.send_frame("off")
+                self._activity.set_power(False, "command")
+                if self._device.timer.end is not None:
+                    await self._device.send_frame("countdown", 0)
+                    self._device.timer.set_seconds(0)

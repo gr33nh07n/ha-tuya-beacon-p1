@@ -19,6 +19,7 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
+from .activity import Activity
 from .adapter import AdapterMonitor
 from .const import (
     BOOTSTRAP_SECONDS,
@@ -48,7 +49,7 @@ from .protocol import (
     transmit,
 )
 from .settings import Settings
-from .shared_switch import MainsMonitor
+from .shared_switch import MainsMonitor, PowerEvent
 
 try:
     from homeassistant.components import bluetooth
@@ -67,13 +68,14 @@ _LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
-class ProxyReading:
-    """One verified observation in a remote scanner's own cache."""
+class ReceiverReading:
+    """One verified observation in a local or remote scanner's cache."""
 
     source: str
     name: str
     received: float
     rssi: int
+    remote: bool = True
 
 
 @dataclass
@@ -82,13 +84,16 @@ class B509Z2Device:
 
     hass: HomeAssistant
     entry: ConfigEntry
-    store: Store[dict[str, int | str]]
+    store: Store[dict]
     counter: int
 
     def __post_init__(self) -> None:
         self.settings = Settings.from_entry(self.entry)
         self._adapter = self.settings.adapter
         self.mains = MainsMonitor(self.hass, self.settings.sibling)
+        self.activity = Activity(self.mains)
+        self.mains.subscribe(self._mains_changed)
+        self._checkpoint = 0.0
         self.timer = Countdown(self.hass)
         self.timer.subscribe(self._timer_expired)
         self._control_sequence = 0
@@ -168,7 +173,7 @@ class B509Z2Device:
         """Return the signal strength only while the observation is fresh."""
         return self._rssi if self.is_online else None
 
-    def proxy_readings(self) -> Iterator[ProxyReading]:
+    def receiver_readings(self) -> Iterator[ReceiverReading]:
         """Read each proxy separately. Never feed cached replies into command handling."""
         if not self.listening or self._mac_bytes is None or self._address is None:
             return
@@ -178,13 +183,12 @@ class B509Z2Device:
             return
         for detected in lookup(self.hass, self._address, connectable=False):
             scanner = detected.scanner
-            if not isinstance(scanner, remote):
-                continue
             adv = detected.advertisement
             payload = adv.manufacturer_data.get(TUYA_BEACON_P1_COMPANY_ID)
             if not payload or adv.rssi is None or not -127 <= adv.rssi <= 20:
                 continue
-            received = getattr(scanner, "discovered_device_timestamps", {}).get(self._address)
+            timestamps = getattr(scanner, "discovered_device_timestamps", None) or {}
+            received = timestamps.get(self._address)
             if (
                 received is None
                 or parse_beacon_packet(
@@ -196,7 +200,9 @@ class B509Z2Device:
             name = scanner.adapter
             if not name or name.casefold() == scanner.source.casefold():
                 name = "Bluetooth"
-            yield ProxyReading(scanner.source, name, received, adv.rssi)
+            yield ReceiverReading(
+                scanner.source, name, received, adv.rssi, isinstance(scanner, remote)
+            )
 
     @callback
     def _expire_heartbeat(self, _now: datetime) -> None:
@@ -397,6 +403,10 @@ class B509Z2Device:
                 and bytes(parsed["payload"]).startswith(b"\x02")
             )
             self.mains.received(received, int(parsed["recv_sn"]) if heartbeat else None)
+            # Limit steady-state writes. Transitions and clean unloads also save evidence.
+            if heartbeat and self.settings.sibling and now - self._checkpoint >= 60:
+                self._checkpoint = now
+                self.store.async_delay_save(self._storage_data, 5)
 
         if kind == "dp_upload":
             recv_sn = int(parsed["recv_sn"])
@@ -473,13 +483,29 @@ class B509Z2Device:
             self.hass.async_create_task(self._async_persist_counter(update_entry=True))
 
     @callback
-    def _timer_expired(self, expired: bool) -> None:
-        if expired:
+    def _mains_changed(self, event: PowerEvent | None) -> None:
+        if event == "cycle":
+            self.timer.interrupt()
+            self.activity.mode_uncertain = True
+        self.activity.mains_changed(event)
+        if self.settings.sibling:
             self.store.async_delay_save(self._storage_data, 1)
 
     @callback
-    def _storage_data(self) -> dict[str, int | str]:
-        data: dict[str, int | str] = {"next_counter": self.counter}
+    def _timer_expired(self, expired: bool) -> None:
+        if expired:
+            self.activity.set_power(False, "timer")
+            self.store.async_delay_save(self._storage_data, 1)
+
+    @callback
+    def _storage_data(self) -> dict:
+        data = {
+            "next_counter": self.counter,
+            **self.activity.save(),
+            **self.mains.save(self.activity.before_loss),
+        }
+        if self.timer.interrupted:
+            data["timer_interrupted"] = True
         if self.timer.end is not None:
             data["timer_end"] = self.timer.end.isoformat()
             data["timer_seconds"] = self.timer.duration
@@ -576,6 +602,10 @@ class B509Z2Device:
                 if self.counter != start or self._reply_seq != before:
                     await self._async_persist_counter(update_entry=self._reply_seq != before)
 
+    def _require_power(self) -> None:
+        if self.mains.state == "likely_off":
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="no_mains")
+
     async def send_frame(
         self,
         command: str,
@@ -590,6 +620,7 @@ class B509Z2Device:
             async with self.adapter.lock:
                 if self._unloaded:
                     raise HomeAssistantError("This bulb has been unloaded")
+                self._require_power()
                 before = self._reply_seq
                 self._reply_event.clear()
                 sent = self.counter
@@ -612,7 +643,9 @@ class B509Z2Device:
                 # Reserve the next number before waiting. A late correction
                 # supersedes it, even if the caller cancels during the wait.
                 self.counter = (sent + 1) & 0xFFFFFF
-            if not await self._async_wait_for_reply(before, wait) or ping:
+            corrected = await self._async_wait_for_reply(before, wait)
+            self._require_power()
+            if not corrected or ping:
                 return started
             if attempt:
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="sync_failed")
@@ -622,17 +655,27 @@ class B509Z2Device:
         if not 0 <= seconds <= MAX_COUNTDOWN:
             raise ValueError("Invalid timer duration")
         async with self.operation():
-            if seconds:
-                await self.send_frame("time_sync")
-            start = await self.send_frame("countdown", seconds)
-            self.timer.set_seconds(seconds, start=start)
+            with self.activity.measure("set_timer" if seconds else "cancel_timer"):
+                if seconds:
+                    await self.send_frame("time_sync")
+                start = await self.send_frame("countdown", seconds)
+                self.timer.set_seconds(seconds, start=start)
 
     async def async_recover_after_power_loss(self) -> None:
         """Resynchronise and turn on without interleaving other actions."""
         async with self.operation():
-            await self.send_frame("bootstrap", wait=PING_WAIT_SECONDS)
-            await self.send_frame("on", wait=REPLY_WAIT_SECONDS)
-            self.mains.override()
+            with self.activity.measure("recovery"):
+                await self.send_frame("bootstrap", wait=PING_WAIT_SECONDS)
+                await self.send_frame("on", wait=REPLY_WAIT_SECONDS)
+                self.activity.mode_uncertain = True
+                self.activity.set_power(True, "recovery")
+
+    async def async_mark_power(self, on: bool) -> None:
+        """Correct only the HA estimate, ordered with normal power actions."""
+        async with self.operation():
+            self.activity.set_power(on, "manual")
+            if self.settings.sibling:
+                self.store.async_delay_save(self._storage_data, 1)
 
 
 async def _async_options_changed(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -645,13 +688,19 @@ async def _async_options_changed(hass: HomeAssistant, entry: ConfigEntry) -> Non
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Tuya Beacon P1 from a config entry."""
     hass.data.setdefault(DOMAIN, {})
-    store = Store[dict[str, int | str]](hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
+    store = Store[dict](hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
     saved = await store.async_load() or {}
     counter = int(saved.get("next_counter", entry.data[CONF_COUNTER]))
     device = B509Z2Device(hass, entry, store, counter)
     hass.data[DOMAIN][entry.entry_id] = device
     try:
+        device.activity.restore(saved)
+        device.activity.before_loss = device.mains.restore(saved.get("mains"))
         device.timer.restore(saved.get("timer_end"), saved.get("timer_seconds"))
+        device.timer.interrupted = (
+            saved.get("timer_interrupted") is True and device.timer.end is None
+        )
+        device.mains.start()
         entry.async_on_unload(entry.add_update_listener(_async_options_changed))
         await device.adapter.async_attach(entry.entry_id)
         device.start_listening()

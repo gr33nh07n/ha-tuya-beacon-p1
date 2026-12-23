@@ -216,8 +216,27 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         await self.radio.async_attach("one")
         entities = []
         await sensor.async_setup_entry(self.hass, self.entry, entities.extend)
-        self.assertEqual([s.native_value for s in entities], [None, None, "hci0", "ready", 0, None])
-        self.assertEqual(len({s.unique_id for s in entities}), 6)
+        self.assertEqual(
+            [s.native_value for s in entities],
+            [
+                None,
+                None,
+                "hci0",
+                "ready",
+                0,
+                None,
+                "initial",
+                None,
+                None,
+                "not_configured",
+                None,
+                None,
+                None,
+                None,
+                None,
+            ],
+        )
+        self.assertEqual(len({s.unique_id for s in entities}), 15)
         for s in entities:
             self.assertEqual(s.device_info, self.device.device_info)
             self.assertEqual(
@@ -412,7 +431,7 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         entities = []
         await sensor.async_setup_entry(self.hass, self.entry, entities.extend)
         lookup.assert_called_once_with(self.hass, self.entry.data["mac"], connectable=False)
-        self.assertEqual(len(entities), 8)
+        self.assertEqual(len(entities), 17)
         first, second = entities[-2:]
         self.assertEqual([first.native_value, second.native_value], [-55, -70])
         self.assertEqual(first.extra_state_attributes["receiver"], "proxy-a")
@@ -423,14 +442,14 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.device.last_seen)
 
     async def test_late_proxy_and_independent_expiry(self):
-        from custom_components.b509z2_ble import ProxyReading
+        from custom_components.b509z2_ble import ReceiverReading
 
         self.entry.async_on_unload = Mock()
         self.device._unsub_ble = Mock()
         clock = self.enterContext(patch.object(sensor, "time"))
         clock.monotonic.return_value = 1000
         schedule = self.enterContext(patch.object(sensor, "async_track_time_interval"))
-        self.device.proxy_readings = Mock(return_value=[ProxyReading("a", "one", 999, -64)])
+        self.device.receiver_readings = Mock(return_value=[ReceiverReading("a", "one", 999, -64)])
         entities = []
         await sensor.async_setup_entry(self.hass, self.entry, entities.extend)
         self.entry.async_on_unload.assert_called_once_with(schedule.return_value)
@@ -441,13 +460,13 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         original.async_write_ha_state = Mock()
         await original.async_added_to_hass()
         clock.monotonic.return_value = 1015
-        self.device.proxy_readings.return_value = [
-            ProxyReading("a", "one", 999, -64),
-            ProxyReading("b", "two", 1014, -85),
+        self.device.receiver_readings.return_value = [
+            ReceiverReading("a", "one", 999, -64),
+            ReceiverReading("b", "two", 1014, -85),
         ]
         refresh()
         original.async_write_ha_state.assert_not_called()
-        self.assertEqual(len(entities), 8)
+        self.assertEqual(len(entities), 17)
         self.assertNotEqual(entities[-1].unique_id, original.unique_id)
         clock.monotonic.return_value = 1090
         refresh()
@@ -455,8 +474,8 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(original.extra_state_attributes["last_seen"], last_seen)
         self.assertEqual(original.extra_state_attributes["last_rssi_dbm"], -64)
         self.assertEqual(entities[-1].native_value, -85)
-        self.device.proxy_readings.return_value = [ProxyReading("a", "one", 1088, -70)]
+        self.device.receiver_readings.return_value = [ReceiverReading("a", "one", 1088, -70)]
         refresh()
-        self.assertEqual(len(entities), 8)
+        self.assertEqual(len(entities), 17)
         self.assertEqual(original.native_value, -70)
         self.assertEqual(original.async_write_ha_state.call_count, 2)

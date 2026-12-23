@@ -35,6 +35,12 @@
       },
       "cancel_countdown": {
         "name": "Cancel switch-off timer"
+      },
+      "mark_on": {
+        "name": "Mark as on"
+      },
+      "mark_off": {
+        "name": "Mark as off"
       }
     },
     "number": {
@@ -79,6 +85,67 @@
           "likely_on": "Likely on",
           "likely_off": "Likely off"
         }
+      },
+      "power_source": {
+        "name": "Light state source",
+        "state": {
+          "initial": "No observation yet",
+          "restored": "Restored state",
+          "command": "Home Assistant command",
+          "recovery": "Recovery button",
+          "manual": "Manual correction",
+          "bulb": "Bulb report",
+          "timer": "Switch-off timer",
+          "shared_switch": "Shared wall switch",
+          "previous": "Previous state after reconnection"
+        }
+      },
+      "last_interruption": {
+        "name": "Last power interruption"
+      },
+      "interruption_duration": {
+        "name": "Last interruption duration"
+      },
+      "power_cycles_today": {
+        "name": "Estimated power cycles today"
+      },
+      "best_receiver": {
+        "name": "Best Bluetooth receiver"
+      },
+      "reception_quality": {
+        "name": "Bluetooth reception quality",
+        "state": {
+          "excellent": "Excellent",
+          "good": "Good",
+          "fair": "Fair",
+          "poor": "Poor"
+        }
+      },
+      "last_command": {
+        "name": "Last command sent",
+        "state": {
+          "turn_on": "Turn on",
+          "turn_off": "Turn off",
+          "brightness": "Set brightness",
+          "colour": "Set colour",
+          "temperature": "Set white temperature",
+          "set_timer": "Set switch-off timer",
+          "cancel_timer": "Cancel switch-off timer",
+          "recovery": "Resynchronise and turn on"
+        }
+      },
+      "command_duration": {
+        "name": "Last command duration"
+      },
+      "sibling_status": {
+        "name": "Sibling status",
+        "state": {
+          "not_configured": "Not configured",
+          "missing": "Missing or disabled",
+          "waiting": "Waiting for state",
+          "available": "Available",
+          "unavailable": "Unavailable"
+        }
       }
     }
   },
@@ -106,6 +173,9 @@
     },
     "unsupported": {
       "message": "Bluetooth adapter {adapter} or the host kernel lacks the required advertising support."
+    },
+    "no_mains": {
+      "message": "The bulb appears to have no mains power. Check the wall switch and wait for a fresh Bluetooth signal before trying again."
     }
   },
   "issues": {

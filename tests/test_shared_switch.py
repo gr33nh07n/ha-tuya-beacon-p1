@@ -53,7 +53,7 @@ class SiblingSettingsTests(BulbTests):
             self.assertIsNone(sibling_entry(self.hass, SIBLING))
 
 
-class MainsTests(BulbTests):
+class MainsFixture(BulbTests):
     async def asyncSetUp(self):
         self.now = 1000
         for name in (PACKAGE, f"{PACKAGE}.shared_switch"):
@@ -112,6 +112,8 @@ class MainsTests(BulbTests):
         self.assertEqual(self.light.brightness, 62)
         self.assertEqual(self.light.color_temp_kelvin, 3100)
 
+
+class MainsTests(MainsFixture):
     def test_short_cut_despite_stale_sibling_off(self):
         self.receive(1001, 400)
         self.assertEqual(self.sensor.native_value, "likely_on")
@@ -256,7 +258,7 @@ class MainsTests(BulbTests):
 
     def test_expiry_wins_even_when_already_off(self):
         self.pending()
-        self.light._timer_changed(True)
+        self.device._timer_expired(True)
         self.sibling(1210, "on")
         self.assertFalse(self.light.is_on)
         self.assertEqual(self.light.extra_state_attributes["power_source"], "timer")
@@ -264,9 +266,9 @@ class MainsTests(BulbTests):
 
     def test_delayed_return_is_bounded(self):
         self.pending()
-        for when in range(1221, 1310, 20):
+        for when in range(1221, 1510, 20):
             self.receive(when, 30000 + (when - 1201) // 20)
-        self.sibling(1310, "on")
+        self.sibling(1510, "on")
         self.assertFalse(self.light.is_on)
         self.assert_passive()
 
@@ -341,14 +343,14 @@ class MainsTests(BulbTests):
         self.assertTrue(self.light.is_on)
         self.assert_passive()
 
-    async def test_manual_off_while_both_links_down(self):
+    async def test_mark_off_while_both_links_down(self):
         await self.start("on")
         self.receive(1001, 1)
         self.sibling(1055, "unavailable")
         self.expire(1092)
-        await self.light.async_turn_off()
+        await self.device.async_mark_power(False)
         self.sibling(1100, "on")
         self.receive(1120, 10001)
         self.assertFalse(self.light.is_on)
-        self.assertEqual(self.light.extra_state_attributes["power_source"], "command")
-        self.assertEqual(self.sent(), [("off", None)])
+        self.assertEqual(self.light.extra_state_attributes["power_source"], "manual")
+        self.assert_passive()

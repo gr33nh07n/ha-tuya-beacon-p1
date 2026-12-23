@@ -21,6 +21,7 @@ class Countdown:
         self.end: datetime | None = None
         self.expired = False
         self.duration = 0
+        self.interrupted = False
         self._cancel: Callable[[], None] | None = None
         self._listeners: set[Callable[[bool], None]] = set()
 
@@ -62,8 +63,21 @@ class Countdown:
         self._tick()
 
     @callback
+    def interrupt(self) -> None:
+        """Stop an unverified local countdown after a detected bulb restart."""
+        if self.end is None:
+            return
+        self.stop()
+        self.end = None
+        self.duration = 0
+        self.expired = False
+        self.interrupted = True
+        self._tick()
+
+    @callback
     def set_seconds(self, seconds: int, *, start: datetime | None = None) -> None:
         self.stop()
+        self.interrupted = False
         self.expired = False
         self.duration = seconds
         self.end = (start or dt_util.utcnow()) + timedelta(seconds=seconds) if seconds else None

@@ -16,7 +16,31 @@ async def async_setup_entry(
 ) -> None:
     """Set up the bulb buttons."""
     device: B509Z2Device = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([B509Z2RecoveryButton(entry, device), CancelCountdownButton(device)])
+    async_add_entities(
+        [
+            B509Z2RecoveryButton(entry, device),
+            CancelCountdownButton(device),
+            MarkPowerButton(device, True),
+            MarkPowerButton(device, False),
+        ]
+    )
+
+
+class MarkPowerButton(ButtonEntity):
+    """Correct the state displayed by Home Assistant without using the radio."""
+
+    _attr_has_entity_name = True
+    _attr_icon = "mdi:lightbulb-alert-outline"
+
+    def __init__(self, device: B509Z2Device, on: bool) -> None:
+        self._device = device
+        self._on = on
+        self._attr_translation_key = "mark_on" if on else "mark_off"
+        self._attr_unique_id = f"{device.entry.entry_id}_{self._attr_translation_key}"
+        self._attr_device_info = device.device_info
+
+    async def async_press(self) -> None:
+        await self._device.async_mark_power(self._on)
 
 
 class B509Z2RecoveryButton(ButtonEntity):

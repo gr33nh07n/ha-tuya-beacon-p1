@@ -35,6 +35,12 @@
       },
       "cancel_countdown": {
         "name": "Annulla timer spegnimento"
+      },
+      "mark_on": {
+        "name": "Segna come accesa"
+      },
+      "mark_off": {
+        "name": "Segna come spenta"
       }
     },
     "number": {
@@ -79,6 +85,67 @@
           "likely_on": "Probabilmente presente",
           "likely_off": "Probabilmente assente"
         }
+      },
+      "power_source": {
+        "name": "Origine dello stato della luce",
+        "state": {
+          "initial": "In attesa di dati",
+          "restored": "Stato ripristinato",
+          "command": "Comando Home Assistant",
+          "recovery": "Pulsante di ripristino",
+          "manual": "Correzione manuale",
+          "bulb": "Segnalazione lampadina",
+          "timer": "Timer di spegnimento",
+          "shared_switch": "Interruttore condiviso",
+          "previous": "Stato precedente alla disconnessione"
+        }
+      },
+      "last_interruption": {
+        "name": "Ultima interruzione di corrente"
+      },
+      "interruption_duration": {
+        "name": "Durata dell’ultima interruzione"
+      },
+      "power_cycles_today": {
+        "name": "Riaccensioni stimate oggi"
+      },
+      "best_receiver": {
+        "name": "Miglior ricevitore Bluetooth"
+      },
+      "reception_quality": {
+        "name": "Qualità ricezione Bluetooth",
+        "state": {
+          "excellent": "Ottima",
+          "good": "Buona",
+          "fair": "Discreta",
+          "poor": "Scarsa"
+        }
+      },
+      "last_command": {
+        "name": "Ultimo comando inviato",
+        "state": {
+          "turn_on": "Accensione",
+          "turn_off": "Spegnimento",
+          "brightness": "Regolazione luminosità",
+          "colour": "Impostazione colore",
+          "temperature": "Impostazione temperatura del bianco",
+          "set_timer": "Impostazione timer",
+          "cancel_timer": "Annullamento timer",
+          "recovery": "Risincronizzazione e accensione"
+        }
+      },
+      "command_duration": {
+        "name": "Durata dell’ultimo comando"
+      },
+      "sibling_status": {
+        "name": "Stato dell’altra lampadina",
+        "state": {
+          "not_configured": "Non configurata",
+          "missing": "Assente o disabilitata",
+          "waiting": "In attesa dello stato",
+          "available": "Disponibile",
+          "unavailable": "Non disponibile"
+        }
       }
     }
   },
@@ -106,6 +173,9 @@
     },
     "unsupported": {
       "message": "L’adattatore Bluetooth {adapter} o il kernel del sistema non supporta le funzioni di advertising richieste."
+    },
+    "no_mains": {
+      "message": "La lampadina sembra priva di alimentazione. Controlla l’interruttore e attendi un nuovo segnale Bluetooth prima di riprovare."
     }
   },
   "issues": {
