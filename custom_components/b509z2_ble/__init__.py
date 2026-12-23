@@ -3,18 +3,23 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
-from dataclasses import dataclass
 import logging
 import time
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
 
+from .adapter import AdapterMonitor
 from .const import (
     BOOTSTRAP_SECONDS,
     CONF_ADAPTER,
@@ -31,10 +36,10 @@ from .const import (
 )
 from .protocol import (
     TUYA_BEACON_P1_COMPANY_ID,
-    ManagementError,
     adv_name_from_mac,
     build_advertising_data,
     crc8,
+    error_reason,
     format_mac,
     normalize_mac,
     parse_beacon_packet,
@@ -54,9 +59,19 @@ try:
 except ImportError:  # pragma: no cover - optional fallback if bluetooth component unavailable
     bluetooth = None  # type: ignore[assignment]
 
-PLATFORMS = ["binary_sensor", "button", "light", "number"]
+PLATFORMS = ["binary_sensor", "button", "light", "number", "sensor"]
 _DUPLICATE_REPLY_WINDOW_SECONDS = 3.0
 _LOGGER = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class ProxyReading:
+    """One verified observation in a remote scanner's own cache."""
+
+    source: str
+    name: str
+    received: float
+    rssi: int
 
 
 @dataclass
@@ -71,15 +86,17 @@ class B509Z2Device:
     def __post_init__(self) -> None:
         self._adapter = self.entry.data[CONF_ADAPTER]
         self._lock = asyncio.Lock()
-        locks = self.hass.data.setdefault(f"{DOMAIN}_adapter_locks", {})
-        self._radio_lock = locks.setdefault(self._adapter, asyncio.Lock())
+        adapters = self.hass.data.setdefault(f"{DOMAIN}_adapters", {})
+        self.adapter = adapters.setdefault(self._adapter, AdapterMonitor(self.hass, self._adapter))
         self._key = self.entry.data[CONF_KEY]
         self._mac_bytes: bytes | None = None
         self._adv_name: str | None = None
+        self._address: str | None = None
 
         configured_mac = self.entry.data.get(CONF_MAC)
         if configured_mac:
             self._mac_bytes = normalize_mac(configured_mac)
+            self._address = format_mac(self._mac_bytes)
             self._prefix = prefix_from_mac(self._mac_bytes)
             self._mac_crc = crc8(self._mac_bytes)
             self._adv_name = adv_name_from_mac(self._mac_bytes)
@@ -90,9 +107,7 @@ class B509Z2Device:
             # inside an eight-digit "prefix".
             if len(prefix_bytes) == 4:
                 self._prefix = prefix_bytes[:2].hex()
-                self.counter = (
-                    (prefix_bytes[2] << 16) | (prefix_bytes[3] << 8) | self.counter
-                )
+                self.counter = (prefix_bytes[2] << 16) | (prefix_bytes[3] << 8) | self.counter
             else:
                 self._prefix = configured_prefix
             self._mac_crc = int(self._prefix[2:], 16)
@@ -107,12 +122,17 @@ class B509Z2Device:
         self._last_app_tx_key: tuple[int, int, int, bytes] | None = None
         self._last_app_tx_time = 0.0
         self._last_heartbeat: float | None = None
+        self.last_seen: datetime | None = None
+        self._rssi: int | None = None
+        self.receiver: str | None = None
+        self._cancel_expiry: Callable[[], None] | None = None
         self._dp_listeners: list[Callable[[int, int, bytes], None]] = []
         self._heartbeat_listeners: list[Callable[[], None]] = []
         self._reply_event = asyncio.Event()
         self._unsub_ble: Callable[[], None] | None = None
         self._unsub_app_ble: Callable[[], None] | None = None
         self._unloaded = False
+        self._started = time.monotonic()
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -130,6 +150,56 @@ class B509Z2Device:
         if self._last_heartbeat is None:
             return False
         return (time.monotonic() - self._last_heartbeat) < HEARTBEAT_TIMEOUT_SECONDS
+
+    @property
+    def listening(self) -> bool:
+        """Whether the passive receiver callback was registered."""
+        return self._unsub_ble is not None
+
+    @property
+    def rssi(self) -> int | None:
+        """Return the signal strength only while the observation is fresh."""
+        return self._rssi if self.is_online else None
+
+    def proxy_readings(self) -> Iterator[ProxyReading]:
+        """Read each proxy separately. Never feed cached replies into command handling."""
+        if not self.listening or self._mac_bytes is None or self._address is None:
+            return
+        lookup = getattr(bluetooth, "async_scanner_devices_by_address", None)
+        remote = getattr(bluetooth, "BaseHaRemoteScanner", None)
+        if lookup is None or remote is None:
+            return
+        for detected in lookup(self.hass, self._address, connectable=False):
+            scanner = detected.scanner
+            if not isinstance(scanner, remote):
+                continue
+            adv = detected.advertisement
+            payload = adv.manufacturer_data.get(TUYA_BEACON_P1_COMPANY_ID)
+            if not payload or adv.rssi is None or not -127 <= adv.rssi <= 20:
+                continue
+            received = getattr(scanner, "discovered_device_timestamps", {}).get(self._address)
+            if (
+                received is None
+                or parse_beacon_packet(
+                    payload, self._key, self._mac_crc, expected_mac=self._mac_bytes
+                )
+                is None
+            ):
+                continue
+            name = scanner.adapter
+            if not name or name.casefold() == scanner.source.casefold():
+                name = "Bluetooth"
+            yield ProxyReading(scanner.source, name, received, adv.rssi)
+
+    @callback
+    def _expire_heartbeat(self, _now: datetime) -> None:
+        self._cancel_expiry = None
+        self._notify_heartbeat()
+
+    @callback
+    def _notify_heartbeat(self) -> None:
+        for listener in tuple(self._heartbeat_listeners):
+            listener()
 
     def add_dp_listener(self, listener: Callable[[int, int, bytes], None]) -> Callable[[], None]:
         """Register a listener for decoded DP upload packets from the bulb."""
@@ -167,33 +237,38 @@ class B509Z2Device:
 
     def start_listening(self) -> None:
         """Register passive BLE scan callbacks for Tuya P1 0xD007 replies."""
-        if bluetooth is None:
-            _LOGGER.warning(
-                "Home Assistant bluetooth component is unavailable; automatic SN resync disabled"
-            )
-            return
-        try:
-            self._unsub_ble = bluetooth.async_register_callback(
-                self.hass,
-                self._handle_bluetooth_event,
-                BluetoothCallbackMatcher(manufacturer_id=TUYA_BEACON_P1_COMPANY_ID),
-                BluetoothScanningMode.PASSIVE,
-            )
-            self._register_app_tx_listener()
-            _LOGGER.debug(
-                "Listening passively for Tuya Beacon P1 0x%04x replies (mac_crc=0x%02x)",
-                TUYA_BEACON_P1_COMPANY_ID,
-                self._mac_crc,
-            )
-        except Exception as error:  # pragma: no cover - defensive guard for HA runtime
-            _LOGGER.warning(
-                "Could not register Bluetooth callback for automatic SN resync: %s",
-                error,
-            )
+        issue_id = f"receiver_{self.entry.entry_id}"
+        if bluetooth is not None:
+            try:
+                self._unsub_ble = bluetooth.async_register_callback(
+                    self.hass,
+                    self._handle_bluetooth_event,
+                    BluetoothCallbackMatcher(manufacturer_id=TUYA_BEACON_P1_COMPANY_ID),
+                    BluetoothScanningMode.PASSIVE,
+                )
+            except Exception as error:
+                _LOGGER.warning("Could not register the Bluetooth receiver: %s", error)
+            else:
+                self._register_app_tx_listener()
+                ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+                return
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            issue_id,
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="receiver_unavailable",
+            translation_placeholders={"name": self.entry.title},
+        )
 
     def stop_listening(self) -> None:
         """Unregister passive BLE scan callbacks."""
         self._unloaded = True
+        if self._cancel_expiry is not None:
+            self._cancel_expiry()
+            self._cancel_expiry = None
+        ir.async_delete_issue(self.hass, DOMAIN, f"receiver_{self.entry.entry_id}")
         if self._unsub_ble is not None:
             self._unsub_ble()
             self._unsub_ble = None
@@ -253,6 +328,42 @@ class B509Z2Device:
         if parsed is None:
             return
 
+        # Home Assistant may replay cached advertisements when registering.
+        # service_info.time is the monotonic reception time, including for proxies.
+        now = time.monotonic()
+        received = min(now, service_info.time)
+        age = now - received
+        if self._last_heartbeat is not None and received < self._last_heartbeat:
+            return
+        seen_at = dt_util.utcnow() - timedelta(seconds=age)
+        if received < self._started and self.last_seen and seen_at <= self.last_seen:
+            return
+        self._address = service_info.address
+        self._last_heartbeat = received
+        self.last_seen = seen_at
+        rssi = service_info.rssi
+        self._rssi = rssi if rssi is not None and -127 <= rssi <= 20 else None
+        # Display the name of the scanner that supplied this reading. The
+        # raw source is a Bluetooth address and is deliberately not exposed.
+        self.receiver = None
+        lookup = getattr(bluetooth, "async_scanner_by_source", None)
+        if lookup and (scanner := lookup(self.hass, service_info.source)):
+            name = scanner.adapter
+            if name and name.casefold() != service_info.source.casefold():
+                self.receiver = name
+        if self._cancel_expiry is not None:
+            self._cancel_expiry()
+            self._cancel_expiry = None
+        self._notify_heartbeat()
+        if age >= HEARTBEAT_TIMEOUT_SECONDS:
+            return
+        self._cancel_expiry = async_call_later(
+            self.hass, HEARTBEAT_TIMEOUT_SECONDS - age + 0.01, self._expire_heartbeat
+        )
+        if received < self._started:
+            # A cached reply predates this session. Never apply its counter.
+            return
+
         # Legacy upgrade path: automatically learn the bulb MAC from the first
         # authenticated 0xD007 packet so no hardcoded device name is needed.
         if self._mac_bytes is None:
@@ -267,10 +378,6 @@ class B509Z2Device:
             )
             self.hass.async_create_task(self._async_persist_counter(update_entry=True))
 
-        now = time.monotonic()
-        self._last_heartbeat = now
-        for hb_listener in list(self._heartbeat_listeners):
-            hb_listener()
         kind = parsed["kind"]
 
         if kind == "dp_upload":
@@ -379,21 +486,26 @@ class B509Z2Device:
         )
         job = self.hass.async_add_executor_job(transmit, self._adapter, advertising_data, seconds)
         try:
-            await asyncio.shield(job)
-        except asyncio.CancelledError:
-            # A running executor job cannot be cancelled. Keep the radio lock
-            # until its finally block has released the advertising slot.
-            await job
+            try:
+                released = await asyncio.shield(job)
+            except asyncio.CancelledError:
+                # Hold the lock until the executor releases the slot.
+                released = await job
+                self.adapter.record_transmission(None if released else "cleanup_failed")
+                raise
+        except (OSError, RuntimeError) as error:
+            self.adapter.record_transmission(error_reason(error))
             raise
+        self.adapter.record_transmission(None if released else "cleanup_failed")
         _LOGGER.debug("Tuya P1 %s advertising completed", command)
 
-    async def _async_wait_for_reply(self, before_seq: int, timeout: float) -> bool:
+    async def _async_wait_for_reply(self, before_seq: int, wait_seconds: float) -> bool:
         """Wait for a new SnReplyResp arriving after before_seq."""
         if self._reply_seq != before_seq:
             return True
         try:
-            await asyncio.wait_for(self._reply_event.wait(), timeout=timeout)
-        except asyncio.TimeoutError:
+            await asyncio.wait_for(self._reply_event.wait(), timeout=wait_seconds)
+        except TimeoutError:
             return self._reply_seq != before_seq
         return self._reply_seq != before_seq
 
@@ -408,20 +520,8 @@ class B509Z2Device:
             try:
                 yield
             except (OSError, RuntimeError, ValueError) as error:
-                reason = "send_failed"
-                values = {"adapter": f"hci{self._adapter}"}
-                if isinstance(error, ManagementError):
-                    reason = {
-                        0x08: "adapter_timeout",
-                        0x11: "adapter_missing",
-                        0x0F: "adapter_off",
-                        0x0A: "adapter_busy",
-                        0x14: "permission_denied",
-                    }.get(error.status, reason)
-                elif isinstance(error, PermissionError):
-                    reason = "permission_denied"
-                elif isinstance(error, TimeoutError):
-                    reason = "adapter_timeout"
+                reason = error_reason(error)
+                values = {"adapter": self.adapter.name}
                 if reason == "send_failed":
                     values["detail"] = str(error)
                 raise HomeAssistantError(
@@ -434,14 +534,17 @@ class B509Z2Device:
                     await self._async_persist_counter(update_entry=self._reply_seq != before)
 
     async def send_frame(
-        self, command: str, value: int | tuple[int, int, int] | None = None,
-        *, wait: float = 0.25,
+        self,
+        command: str,
+        value: int | tuple[int, int, int] | None = None,
+        *,
+        wait: float = 0.25,
     ) -> None:
         """Send within an operation. Retry once after a counter correction."""
         ping = command == "bootstrap"
         prefix = "03" + self._prefix[2:] if ping else self._prefix
         for attempt in range(2):
-            async with self._radio_lock:
+            async with self.adapter.lock:
                 if self._unloaded:
                     raise HomeAssistantError("This bulb has been unloaded")
                 before = self._reply_seq
@@ -480,9 +583,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     saved = await store.async_load() or {}
     counter = int(saved.get("next_counter", entry.data[CONF_COUNTER]))
     device = B509Z2Device(hass, entry, store, counter)
-    device.start_listening()
     hass.data[DOMAIN][entry.entry_id] = device
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    try:
+        await device.adapter.async_attach(entry.entry_id)
+        device.start_listening()
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    except BaseException:
+        device.stop_listening()
+        device.adapter.detach(entry.entry_id)
+        hass.data[DOMAIN].pop(entry.entry_id)
+        raise
     return True
 
 
@@ -493,5 +603,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
         if unloaded:
             device.stop_listening()
+            device.adapter.detach(entry.entry_id)
             hass.data[DOMAIN].pop(entry.entry_id)
         return unloaded

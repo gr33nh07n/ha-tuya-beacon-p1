@@ -2,7 +2,7 @@
   "config": {
     "step": {
       "user": {
-        "description": "Inserisci l’indirizzo MAC Bluetooth della lampadina e la chiave Beacon Tuya di 16 caratteri. Lascia il contatore a 0 per la sincronizzazione automatica.",
+        "description": "Inserisci l’indirizzo MAC Bluetooth della lampadina e la chiave Beacon Tuya di 16 caratteri. Lascia il contatore a 0 per la sincronizzazione automatica.\n\nAdattatori Bluetooth locali rilevati — {adapters}. Inserisci il numero dopo hci. Un proxy remoto può solo ricevere pacchetti.",
         "data": {
           "name": "Nome",
           "mac": "Indirizzo MAC Bluetooth (ad es. AA:BB:CC:DD:EE:FF)",
@@ -38,6 +38,35 @@
       "countdown": {
         "name": "Timer spegnimento"
       }
+    },
+    "sensor": {
+      "adapter": {
+        "name": "Adattatore Bluetooth"
+      },
+      "rssi": {
+        "name": "Potenza del segnale (RSSI)"
+      },
+      "last_seen": {
+        "name": "Ultimo rilevamento"
+      },
+      "transmitter_health": {
+        "name": "Stato del trasmettitore",
+        "state": {
+          "ready": "Pronto",
+          "adapter_missing": "Adattatore assente",
+          "adapter_off": "Spento",
+          "le_disabled": "Bluetooth LE disattivato",
+          "unsupported": "Advertising non supportato",
+          "adapter_busy": "Occupato",
+          "adapter_timeout": "Tempo scaduto",
+          "permission_denied": "Permesso negato",
+          "send_failed": "Comunicazione non riuscita",
+          "cleanup_failed": "Rilascio dello slot non riuscito"
+        }
+      },
+      "proxy_rssi": {
+        "name": "RSSI tramite {receiver}"
+      }
     }
   },
   "exceptions": {
@@ -61,6 +90,51 @@
     },
     "sync_failed": {
       "message": "La lampadina ha richiesto una seconda correzione del contatore. Sincronizzala di nuovo e riprova."
+    },
+    "unsupported": {
+      "message": "L’adattatore Bluetooth {adapter} o il kernel del sistema non supporta le funzioni di advertising richieste."
+    }
+  },
+  "issues": {
+    "adapter_missing": {
+      "title": "Adattatore Bluetooth {adapter} assente",
+      "description": "Verifica la connessione USB sul sistema Home Assistant. Se usi una macchina virtuale, verifica il passthrough USB. Confronta l’indice configurato con gli adattatori rilevati. I proxy Bluetooth possono ricevere i pacchetti ma non inviare questi comandi."
+    },
+    "adapter_off": {
+      "title": "Adattatore Bluetooth {adapter} spento",
+      "description": "Verifica che il Bluetooth sia attivo sul sistema e che non sia bloccato via hardware o software. Accendi l’adattatore."
+    },
+    "le_disabled": {
+      "title": "Bluetooth LE disattivato su {adapter}",
+      "description": "Attiva Bluetooth Low Energy sull’adattatore locale. La lampadina richiede advertising BLE."
+    },
+    "unsupported": {
+      "title": "Advertising Bluetooth non disponibile su {adapter}",
+      "description": "Verifica che il dispositivo locale supporti advertising BLE. Il kernel deve supportare i comandi di gestione BlueZ 0x0054 e 0x0055."
+    },
+    "adapter_busy": {
+      "title": "Adattatore Bluetooth {adapter} occupato",
+      "description": "Attendi uno slot di advertising libero. Controlla gli slot disponibili nel sensore dell’adattatore Bluetooth. Se sono tutti occupati, verifica quali altre applicazioni utilizzano l’adattatore."
+    },
+    "adapter_timeout": {
+      "title": "Tempo scaduto per l’adattatore Bluetooth {adapter}",
+      "description": "Verifica che il dispositivo risponda sul sistema Home Assistant. Controlla la connessione USB e riprova."
+    },
+    "permission_denied": {
+      "title": "Home Assistant non può gestire {adapter}",
+      "description": "Verifica i permessi di gestione Bluetooth del sistema o del container. Se un comando non è riuscito, riprova dopo aver corretto i permessi."
+    },
+    "send_failed": {
+      "title": "Comunicazione Bluetooth non riuscita su {adapter}",
+      "description": "Controlla il dispositivo locale e i registri di Home Assistant. Se un comando non è riuscito, riprova dopo aver risolto il problema."
+    },
+    "cleanup_failed": {
+      "title": "Impossibile liberare uno slot su {adapter}",
+      "description": "Il comando potrebbe aver raggiunto la lampadina. Controlla gli slot disponibili e i registri di Home Assistant prima del prossimo comando. Una trasmissione riuscita elimina questo avviso."
+    },
+    "receiver_unavailable": {
+      "title": "Ricezione Bluetooth non disponibile per {name}",
+      "description": "Controlla l’integrazione Bluetooth di Home Assistant. Ricarica la voce della lampadina dopo l’avvio del Bluetooth. La potenza del segnale e la sincronizzazione del contatore richiedono un ricevitore funzionante."
     }
   }
 }

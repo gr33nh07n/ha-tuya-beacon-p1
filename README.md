@@ -4,7 +4,67 @@ Local, cloud-free Home Assistant custom integration for **Tuya Beacon P1** smart
 
 Unlike standard Tuya BLE devices (supported by `ha_tuya_ble`), Tuya Beacon P1 bulbs do **not** use GATT connections. They communicate via encrypted, connectionless BLE advertisements (XXTEA + CRC-8).
 
-## Version 0.8.0
+## Diagnostics in 0.8.5
+
+Open the bulb in **Settings → Devices & services**. The **Diagnostic** section has four sensors.
+
+| Sensor | What it tells you |
+|---|---|
+| Bluetooth adapter | The configured local controller, such as `hci0`. Its attributes list detected adapters, power, Bluetooth LE, free and total advertising slots, and interval support. |
+| Signal strength (RSSI) | The strength of the latest verified bulb packet in dBm. A value of −60 dBm is stronger than −80 dBm. The `receiver` attribute shows which scanner supplied the reading when available. |
+| Last seen | When Home Assistant received the last verified packet. The sensor can restore its timestamp across restarts. |
+| Transmitter health | Local controller readiness and transmission errors. Attributes show the last successful transmission, last failure and last error since setup. |
+
+### Compare Bluetooth proxies
+
+The **Sensors** section shows one **RSSI via …** sensor for each remote
+Bluetooth proxy that hears the bulb. Open a sensor to see its receiver,
+`last_seen` time and `last_rssi_dbm`. These sensors use each proxy’s own
+verified observations, including those from passive receivers. The local
+adapter is separate.
+
+Every 15 seconds, the integration reads Home Assistant’s scanner cache.
+It never starts a scan or sends a command for these readings. Once a reading
+is 90 seconds old, the next check sets that sensor to `unknown`. The last
+reading and timestamp remain in its attributes until the next observation
+or entry reload. A proxy needs to report a reception time to appear.
+
+### Where the commands go
+
+Home Assistant sends commands through the **local Linux Bluetooth adapter**.
+For a virtual machine, pass the adapter through to the guest. The setup form
+lists local adapter indexes. Existing entries keep their selected adapter.
+
+An ESPHome Bluetooth proxy can hear packets from the bulb. Its standard proxy
+API cannot send the custom P1 advertisements. Home Assistant chooses which
+receiver supplies a packet. If the receiver changes, RSSI readings can change
+even when the bulb stays in the same place. A strong proxy reading does not
+measure the signal from the local transmitter to the bulb.
+
+The integration clears RSSI and turns off **Connectivity** after 90 seconds
+without a verified packet. **Last seen** retains its timestamp. A cached packet
+keeps its original age. Restoring the timestamp alone never turns on connectivity.
+
+### Repairs and troubleshooting
+
+The integration checks each local controller at setup and once a minute when
+the radio is idle. The checks only read controller information. **Ready** means
+the adapter passed those checks or successfully advertised a command. The
+bulb does not normally acknowledge a light command.
+
+Open **Settings → System → Repairs** for a failed transmission, a receiver
+registration failure or two consecutive failed controller checks. While a
+bulb has no mains power, its silence alone does not trigger a repair.
+A successful check clears a missing or powered-off adapter warning.
+After a denied write, a general transmit error or a slot release failure,
+send a normal command after resolving the problem to confirm recovery.
+
+Use **Download diagnostics** on the device or integration entry for a snapshot.
+The integration omits the Beacon key, Bluetooth addresses, scanner names,
+packet contents and rolling counter. Home Assistant adds its standard system
+and integration information. Review the file before sharing it.
+
+## Upgrading from the original integration
 
 This fork builds on [M4th12’s integration](https://github.com/M4th12/ha-tuya-beacon-p1).
 It keeps the original domain, entity identifiers and counter storage. Back up your
@@ -27,9 +87,9 @@ Tests use simulated radio traffic.
 
 ## Features
 
-- **Full RGB + CCT light (`COLOR_TEMP` + `HS`)**: power, white brightness (`10–1000`), white color temperature (`2000–6500 K`), and HSV color (`DP 11` + `work_mode` `DP 2`).
+- **Full RGB + CCT light (`COLOR_TEMP` + `HS`)**: power, white brightness (`10–1000`), white colour temperature (`2000–6500 K`), and HSV colour (`DP 11` + `work_mode` `DP 2`).
 - **Countdown timer (`number`)**: `DP 7` (`0–86400` seconds).
-- **Connectivity sensor (`binary_sensor`)**: tracks the bulb's periodic encrypted `0xD007` heartbeat (~15–25 s interval, 90 s timeout) so you know when mains power is lost.
+- **Connectivity sensor (`binary_sensor`)**: tracks the bulb's periodic encrypted `0xD007` heartbeat (~15–25 s interval, 90 s timeout) to show whether Home Assistant is receiving verified packets.
 - **Automatic counter resync (`SnReplyResp`)**: listens passively for encrypted `0xD007` `SnReplyResp` packets from the bulb and automatically updates the rolling 24-bit counter (and retries once) after power loss or accidental Tuya app usage.
 - **Blackout recovery button (`button`)**: sends a P1 ping (`0x03`), waits for `SnReplyResp` to resync the 24-bit counter, and turns the bulb on (`0x07`).
 - **Fast BlueZ transmission**: uses BlueZ Management extended advertising with explicit `100–120 ms` intervals (`MGMT_ADV_PARAM_INTERVALS`) and `0.5 s` burst duration (with automatic fallback to `1.6 s` on older kernels/controllers).
@@ -83,7 +143,7 @@ Go to **Settings → Devices & services → Add integration** and search for **T
 | `3` | Int (`2`) | 4 (BE) | `bright_value_v2` | `10..1000` |
 | `4` | Int (`2`) | 4 (BE) | `temp_value_v2` | `0..1000` (`2000–6500 K`) |
 | `7` | Int (`2`) | 4 (BE) | `countdown_1` | `0..86400` seconds |
-| `11` | Raw (`0`) | 4 | HSV color | `[H u16 BE 0..360][S u8 0..100][V u8 0..100]` |
+| `11` | Raw (`0`) | 4 | HSV colour | `[H u16 BE 0..360][S u8 0..100][V u8 0..100]` |
 | `18` | Raw (`0`) | 6 | Time sync (app) | `00 64 [unix_ts u32 BE]` (observed before countdown in Tuya app) |
 
 ## Protocol Overview

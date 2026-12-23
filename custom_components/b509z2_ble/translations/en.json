@@ -2,7 +2,7 @@
   "config": {
     "step": {
       "user": {
-        "description": "Enter the bulb’s Bluetooth MAC address and its 16-character Tuya Beacon key. Leave the counter at 0 for automatic synchronisation.",
+        "description": "Enter the bulb’s Bluetooth MAC address and its 16-character Tuya Beacon key. Leave the counter at 0 for automatic synchronisation.\n\nDetected local Bluetooth adapters — {adapters}. Use the number after hci. A remote proxy can only receive packets.",
         "data": {
           "name": "Name",
           "mac": "Bluetooth MAC address (e.g. AA:BB:CC:DD:EE:FF)",
@@ -38,6 +38,35 @@
       "countdown": {
         "name": "Switch-off timer"
       }
+    },
+    "sensor": {
+      "adapter": {
+        "name": "Bluetooth adapter"
+      },
+      "rssi": {
+        "name": "Signal strength (RSSI)"
+      },
+      "last_seen": {
+        "name": "Last seen"
+      },
+      "transmitter_health": {
+        "name": "Transmitter health",
+        "state": {
+          "ready": "Ready",
+          "adapter_missing": "Adapter missing",
+          "adapter_off": "Powered off",
+          "le_disabled": "Bluetooth LE disabled",
+          "unsupported": "Advertising unsupported",
+          "adapter_busy": "Busy",
+          "adapter_timeout": "Timed out",
+          "permission_denied": "Permission denied",
+          "send_failed": "Communication failed",
+          "cleanup_failed": "Slot release failed"
+        }
+      },
+      "proxy_rssi": {
+        "name": "RSSI via {receiver}"
+      }
     }
   },
   "exceptions": {
@@ -61,6 +90,51 @@
     },
     "sync_failed": {
       "message": "The bulb requested a second counter correction. Resynchronise the bulb and try again."
+    },
+    "unsupported": {
+      "message": "Bluetooth adapter {adapter} or the host kernel lacks the required advertising support."
+    }
+  },
+  "issues": {
+    "adapter_missing": {
+      "title": "Bluetooth adapter {adapter} is missing",
+      "description": "Check the USB connection on the Home Assistant host. If you use a virtual machine, check USB passthrough. Compare the configured index with the detected adapters. Bluetooth proxies can receive packets but cannot transmit these commands."
+    },
+    "adapter_off": {
+      "title": "Bluetooth adapter {adapter} is off",
+      "description": "Check that Bluetooth is enabled on the host. Check for a hardware or software radio block. Power on the adapter."
+    },
+    "le_disabled": {
+      "title": "Bluetooth LE is disabled on {adapter}",
+      "description": "Enable Bluetooth Low Energy on the local adapter. The bulb needs BLE advertising."
+    },
+    "unsupported": {
+      "title": "Bluetooth advertising is unavailable on {adapter}",
+      "description": "Check that the local controller supports BLE advertising. The host kernel must support BlueZ management commands 0x0054 and 0x0055."
+    },
+    "adapter_busy": {
+      "title": "Bluetooth adapter {adapter} is busy",
+      "description": "Wait for a free advertising slot. Check the Bluetooth adapter sensor for available slots. If none are free, review other applications using the adapter."
+    },
+    "adapter_timeout": {
+      "title": "Bluetooth adapter {adapter} timed out",
+      "description": "Check whether the controller responds on the Home Assistant host. Check the USB connection and try again."
+    },
+    "permission_denied": {
+      "title": "Home Assistant cannot manage {adapter}",
+      "description": "Review the host or container Bluetooth management permissions. If a command failed, try it again after correcting the permissions."
+    },
+    "send_failed": {
+      "title": "Bluetooth communication failed on {adapter}",
+      "description": "Check the local controller and the Home Assistant logs. If a light command failed, try it again after correcting the fault."
+    },
+    "cleanup_failed": {
+      "title": "Bluetooth adapter {adapter} could not release a slot",
+      "description": "The command may have reached the bulb. Check the available slots and the Home Assistant logs before the next command. A successful transmission clears this warning."
+    },
+    "receiver_unavailable": {
+      "title": "Bluetooth reception is unavailable for {name}",
+      "description": "Check the Home Assistant Bluetooth integration. Reload this bulb entry after Bluetooth starts. Signal strength and counter corrections require a working receiver."
     }
   }
 }

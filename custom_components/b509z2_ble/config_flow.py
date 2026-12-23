@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import voluptuous as vol
-
 from homeassistant import config_entries
 from homeassistant.data_entry_flow import FlowResult
 
@@ -19,7 +18,7 @@ from .const import (
     DEFAULT_NAME,
     DOMAIN,
 )
-from .protocol import format_mac, normalize_mac, prefix_from_mac
+from .protocol import detect_adapters, format_mac, normalize_mac, prefix_from_mac
 
 
 def _validate(data: dict) -> str | None:
@@ -68,13 +67,27 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 }
                 return self.async_create_entry(title=title, data=entry_data)
 
+        try:
+            indexes = await self.hass.async_add_executor_job(detect_adapters)
+        except (OSError, RuntimeError):
+            indexes = ()
+        default = indexes[0] if indexes else DEFAULT_ADAPTER
+        if user_input is not None:
+            default = user_input.get(CONF_ADAPTER, default)
         schema = vol.Schema(
             {
                 vol.Required(CONF_NAME, default=DEFAULT_NAME): str,
                 vol.Required(CONF_MAC): str,
                 vol.Required(CONF_KEY): str,
-                vol.Optional(CONF_ADAPTER, default=DEFAULT_ADAPTER): vol.Coerce(int),
+                vol.Optional(CONF_ADAPTER, default=default): vol.Coerce(int),
                 vol.Optional(CONF_COUNTER, default=str(DEFAULT_COUNTER)): str,
             }
         )
-        return self.async_show_form(step_id="user", data_schema=schema, errors=errors)
+        return self.async_show_form(
+            step_id="user",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders={
+                "adapters": ", ".join(f"hci{i}" for i in indexes) or "—",
+            },
+        )
