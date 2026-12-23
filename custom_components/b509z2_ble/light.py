@@ -133,24 +133,26 @@ class B509Z2Light(LightEntity):
             ):
                 hue, saturation = self._hs_color if hs is None else hs
                 colour = (float(hue) % 360, max(0.0, min(100.0, float(saturation))))
-                if self._color_mode != ColorMode.HS:
-                    await self._device.send_frame("work_mode", 1)
+                # Set the destination value before activating the mode. Switching
+                # first can briefly display the bulb's previous colour.
                 value = max(1, round(level * 100 / 255))
                 await self._device.send_frame(
                     "color", (round(colour[0]) % 360, round(colour[1]), value)
                 )
+                if self._color_mode != ColorMode.HS:
+                    await self._device.send_frame("work_mode", 1)
                 self._hs_color = colour
                 self._color_mode = ColorMode.HS
             else:
                 if kelvin is not None:
                     kelvin = max(MIN_KELVIN, min(MAX_KELVIN, int(kelvin)))
-                    if self._color_mode != ColorMode.COLOR_TEMP:
-                        await self._device.send_frame("work_mode", 0)
                     raw = round((kelvin - MIN_KELVIN) * 1000 / (MAX_KELVIN - MIN_KELVIN))
                     await self._device.send_frame("temperature", raw)
                 if brightness is not None:
                     await self._device.send_frame("brightness", round(10 + (level - 1) * 990 / 254))
                 if kelvin is not None:
+                    if self._color_mode != ColorMode.COLOR_TEMP:
+                        await self._device.send_frame("work_mode", 0)
                     self._color_temp_kelvin = kelvin
                     self._color_mode = ColorMode.COLOR_TEMP
             if brightness is not None:

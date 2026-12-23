@@ -4,6 +4,13 @@ Local, cloud-free Home Assistant custom integration for **Tuya Beacon P1** smart
 
 Unlike standard Tuya BLE devices (supported by `ha_tuya_ble`), Tuya Beacon P1 bulbs do **not** use GATT connections. They communicate via encrypted, connectionless BLE advertisements (XXTEA + CRC-8).
 
+## Colour changes in 0.8.6
+
+When switching between white and colour, the integration sends the new settings
+before activating the destination mode. This avoids asking the bulb to display
+its previous setting while the next command is in transit. Changes within the
+same mode keep their existing command sequence and retry timing.
+
 ## Diagnostics in 0.8.5
 
 Open the bulb in **Settings → Devices & services**. The **Diagnostic** section has four sensors.

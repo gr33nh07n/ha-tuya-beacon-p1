@@ -7,6 +7,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
+from homeassistant.components.light import ColorMode
 from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.b509z2_ble import B509Z2Device
@@ -133,3 +134,39 @@ class ActionTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await task
         self.device.store.async_save.assert_awaited_once_with({"next_counter": 11})
+
+    async def test_preload_colour_before_switching(self):
+        self.light._is_on = True
+        await self.light.async_turn_on(hs_color=(210, 80), brightness=153)
+        self.assertEqual(
+            [c.args[2:4] for c in self.tx.await_args_list],
+            [("color", (210, 80, 60)), ("work_mode", 1)],
+        )
+        self.light.async_write_ha_state.assert_called_once()
+
+    async def test_preload_white_before_switching(self):
+        self.light._is_on = True
+        self.light._color_mode = ColorMode.HS
+        await self.light.async_turn_on(color_temp_kelvin=4250, brightness=128)
+        self.assertEqual(
+            [c.args[2:4] for c in self.tx.await_args_list],
+            [("temperature", 500), ("brightness", 505), ("work_mode", 0)],
+        )
+        self.assertEqual(self.light.color_mode, ColorMode.COLOR_TEMP)
+
+    async def test_no_switch_within_colour(self):
+        self.light._is_on = True
+        self.light._color_mode = ColorMode.HS
+        await self.light.async_turn_on(hs_color=(120, 100))
+        self.assertEqual(
+            [c.args[2:4] for c in self.tx.await_args_list], [("color", (120, 100, 100))]
+        )
+
+    async def test_failed_preload_leaves_mode_unchanged(self):
+        self.light._is_on = True
+        self.tx.side_effect = TimeoutError()
+        with self.assertRaises(HomeAssistantError):
+            await self.light.async_turn_on(hs_color=(120, 100))
+        self.assertEqual(self.tx.await_args.args[2], "color")
+        self.assertEqual(self.light.color_mode, ColorMode.COLOR_TEMP)
+        self.light.async_write_ha_state.assert_not_called()
