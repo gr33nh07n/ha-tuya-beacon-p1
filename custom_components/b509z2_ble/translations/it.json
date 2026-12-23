@@ -1,0 +1,43 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "description": "Inserisci l’indirizzo MAC Bluetooth della lampadina e la chiave Beacon Tuya di 16 caratteri. Lascia il contatore a 0 per la sincronizzazione automatica.",
+        "data": {
+          "name": "Nome",
+          "mac": "Indirizzo MAC Bluetooth (ad es. AA:BB:CC:DD:EE:FF)",
+          "beacon_key": "Chiave Beacon",
+          "adapter": "Indice dell’adattatore Bluetooth locale (0 per hci0)",
+          "next_counter": "Contatore iniziale"
+        }
+      }
+    },
+    "error": {
+      "invalid_mac": "Inserisci un indirizzo MAC di 12 cifre esadecimali.",
+      "invalid_key": "La chiave Beacon deve contenere esattamente 16 caratteri ASCII.",
+      "invalid_counter": "Inserisci un valore del contatore compreso tra 0 e 16777215.",
+      "invalid_adapter": "Inserisci un indice dell’adattatore maggiore o uguale a 0.",
+      "invalid_input": "Controlla i valori e riprova."
+    },
+    "abort": {
+      "already_configured": "Questa lampadina Tuya Beacon P1 è già configurata."
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "connectivity": {
+        "name": "Raggiungibile"
+      }
+    },
+    "button": {
+      "recover_after_power_loss": {
+        "name": "Risincronizza e accendi dopo blackout"
+      }
+    },
+    "number": {
+      "countdown": {
+        "name": "Timer spegnimento"
+      }
+    }
+  }
+}
