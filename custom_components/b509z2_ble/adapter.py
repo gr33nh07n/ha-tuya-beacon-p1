@@ -1,4 +1,4 @@
-"""Shared Bluetooth transmitter health and Repairs for each local adapter."""
+"""Shared transmitter selection, radio locks, diagnostics and Repairs."""
 
 from __future__ import annotations
 
@@ -13,7 +13,9 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
+from .esphome import check_node
 from .protocol import AdapterInfo, probe_adapter
+from .settings import TRANSPORTS
 
 CHECK_INTERVAL = timedelta(minutes=1)
 HEALTH_STATES = [
@@ -27,6 +29,13 @@ HEALTH_STATES = [
     "permission_denied",
     "send_failed",
     "cleanup_failed",
+    "esphome_offline",
+    "esphome_insecure",
+    "esphome_incompatible",
+    "esphome_unavailable",
+    "esphome_rejected",
+    "esphome_uncertain",
+    "backup_active",
 ]
 # A read-only check cannot prove that a previously rejected write will work.
 _NEEDS_SUCCESSFUL_SEND = {"permission_denied", "send_failed", "cleanup_failed"}
@@ -35,10 +44,24 @@ _NEEDS_SUCCESSFUL_SEND = {"permission_denied", "send_failed", "cleanup_failed"}
 class AdapterMonitor:
     """Serialise radio operations and report one issue per adapter."""
 
-    def __init__(self, hass: HomeAssistant, index: int, automatic: bool = True) -> None:
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        index: int,
+        automatic: bool = True,
+        transport: str = "bluez",
+        node: str | None = None,
+    ) -> None:
         self.hass = hass
         self.preferred = self.index = index
         self.automatic = automatic
+        self.transport = transport
+        self.node = node
+        self.routes = TRANSPORTS[transport]
+        self.local_status: str | None = None
+        self.remote_status: str | None = None
+        self.last_transmitter: str | None = None
+        self._remote_fault: str | None = None
         self.identity: str | None = None
         self._locks = hass.data.setdefault(f"{DOMAIN}_radio_locks", {})
         self.info: AdapterInfo | None = None
@@ -54,16 +77,45 @@ class AdapterMonitor:
         self._cancel: Callable[[], None] | None = None
 
     @property
+    def selection(self) -> tuple:
+        key = (self.preferred, self.automatic)
+        return key if self.transport == "bluez" else (*key, self.transport, self.node)
+
+    def burst_routes(self) -> tuple[str, ...]:
+        """Try the live ESPHome connection first if BlueZ failed its last probe."""
+        if self.transport == "bluez_first" and self.info and self.info.status != "ready":
+            return TRANSPORTS["esphome_first"]
+        return self.routes
+
+    @property
+    def primary_status(self) -> str | None:
+        return self.remote_status if self.routes[0] == "esphome" else self.local_status
+
+    @property
     def name(self) -> str:
-        return f"hci{self.index}"
+        route = self.routes[-1] if self.status == "backup_active" else self.routes[0]
+        return "ESPHome" if route == "esphome" else f"hci{self.index}"
+
+    def _update_status(self) -> None:
+        self.status = self.primary_status
+        if (
+            len(self.routes) > 1
+            and self.status not in ("ready", "esphome_uncertain", "esphome_rejected")
+            and "ready" in (self.local_status, self.remote_status)
+        ):
+            self.status = "backup_active"
 
     @property
     def lock(self) -> asyncio.Lock:
         return self._locks.setdefault(self.index, asyncio.Lock())
 
     @asynccontextmanager
-    async def radio(self) -> AsyncIterator[None]:
+    async def radio(self, route: str = "bluez") -> AsyncIterator[None]:
         """A probe may change our index while waiting. Lock the actual radio."""
+        if route == "esphome":
+            async with self._locks.setdefault(self.node, asyncio.Lock()):
+                yield
+            return
         while True:
             lock = self.lock
             async with lock:
@@ -101,7 +153,7 @@ class AdapterMonitor:
             self._cancel()
             self._cancel = None
         self._update_issue(None)
-        self.hass.data[f"{DOMAIN}_adapters"].pop((self.preferred, self.automatic), None)
+        self.hass.data[f"{DOMAIN}_adapters"].pop(self.selection, None)
 
     @callback
     def subscribe(self, listener: Callable[[], None]) -> Callable[[], None]:
@@ -111,41 +163,57 @@ class AdapterMonitor:
 
     async def async_check(self, _now: datetime | None = None) -> None:
         """Skip a busy radio rather than counting our own advertising slot."""
-        if self.lock.locked() or not self._users:
+        if not self._users:
             return
-        async with self.lock:
-            info = await self.hass.async_add_executor_job(
-                probe_adapter, self.preferred, self.automatic, self.identity
-            )
-            if not self._users:
+        previous = self.info, self.status, self.remote_status
+        if "bluez" in self.routes:
+            if self.lock.locked():
                 return
-            previous_status = self.status
-            previous = self.info
-            if self.automatic and info.selected is not None:
-                self.index = info.selected
-                self.identity = info.identity
-            self.info = info
-            self.last_check = dt_util.utcnow()
-            self.status = (self._write_fault or "ready") if info.status == "ready" else info.status
-            # Allow one check for a USB adapter to appear during startup.
-            if self.status == "ready":
-                self._update_issue(None)
-            elif self._issue or (previous and previous.status != "ready"):
-                self._update_issue(self.status)
-            if previous != info or previous_status != self.status:
-                self._notify()
+            async with self.lock:
+                info = await self.hass.async_add_executor_job(
+                    probe_adapter, self.preferred, self.automatic, self.identity
+                )
+                if not self._users:
+                    return
+                if self.automatic and info.selected is not None:
+                    self.index = info.selected
+                    self.identity = info.identity
+                self.info = info
+                self.local_status = (
+                    (self._write_fault or "ready") if info.status == "ready" else info.status
+                )
+        if "esphome" in self.routes:
+            status = check_node(self.hass, self.node)
+            self.remote_status = (self._remote_fault or "ready") if status == "ready" else status
+        self.last_check = dt_util.utcnow()
+        self._update_status()
+        # Allow a check for the controller or ESPHome connection to appear.
+        if self.status == "ready":
+            self._update_issue(None)
+        elif self._issue or previous[1] not in (None, "ready"):
+            self._update_issue(self.status)
+        if previous != (self.info, self.status, self.remote_status):
+            self._notify()
 
     @callback
-    def record_transmission(self, error: str | None) -> None:
-        """Record the real outcome of a local transmission, independent of RX."""
-        self.status = error or "ready"
-        self._write_fault = error if error in _NEEDS_SUCCESSFUL_SEND else None
+    def record_transmission(self, error: str | None, route: str = "bluez") -> None:
+        """Record the actual radio outcome, independent of passive reception."""
+        if route == "esphome":
+            self.remote_status = error or "ready"
+            self._remote_fault = (
+                error if error in ("esphome_uncertain", "esphome_rejected") else None
+            )
+        else:
+            self.local_status = error or "ready"
+            self._write_fault = error if error in _NEEDS_SUCCESSFUL_SEND else None
+        self._update_status()
         if error:
             self.last_failure = dt_util.utcnow()
             self.last_error = error
         else:
             self.last_success = dt_util.utcnow()
-        self._update_issue(error)
+            self.last_transmitter = "ESPHome" if route == "esphome" else f"hci{self.index}"
+        self._update_issue(None if self.status == "ready" else self.status)
         self._notify()
 
     @callback
@@ -155,6 +223,8 @@ class AdapterMonitor:
         issue_id = f"transmitter_hci{self.preferred}"
         if not self.automatic:
             issue_id += "_fixed"
+        if self.transport != "bluez":
+            issue_id += f"_{self.transport}_{self.node}"
         if reason:
             ir.async_create_issue(
                 self.hass,
@@ -176,10 +246,15 @@ class AdapterMonitor:
 
     def adapter_attributes(self) -> dict:
         """Return the most recent read-only controller inventory."""
+        routes = {"transport": self.transport}
+        if "esphome" in self.routes:
+            routes["esphome_status"] = self.remote_status
         info = self.info
         if info is None:
-            return {}
+            return routes
         return {
+            **routes,
+            "bluez_status": self.local_status,
             "detected_adapters": (
                 [f"hci{i}" for i in info.indexes] if info.indexes is not None else None
             ),
@@ -195,6 +270,7 @@ class AdapterMonitor:
     def health_attributes(self) -> dict:
         """Keep historical failures distinguishable from a current fault."""
         return {
+            "last_transmitter": self.last_transmitter,
             "last_successful_transmission": self.last_success.isoformat()
             if self.last_success
             else None,

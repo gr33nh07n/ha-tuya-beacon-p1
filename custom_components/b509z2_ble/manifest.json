@@ -2,7 +2,8 @@
   "domain": "b509z2_ble",
   "name": "Tuya Beacon P1 (B509Z2)",
   "after_dependencies": [
-    "bluetooth"
+    "bluetooth",
+    "esphome"
   ],
   "codeowners": [
     "@gr33nh07n"
@@ -11,5 +12,5 @@
   "documentation": "https://github.com/gr33nh07n/ha-tuya-beacon-p1",
   "iot_class": "local_push",
   "issue_tracker": "https://github.com/gr33nh07n/ha-tuya-beacon-p1/issues",
-  "version": "0.9.4"
+  "version": "1.0.0"
 }

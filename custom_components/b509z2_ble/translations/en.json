@@ -2,13 +2,19 @@
   "config": {
     "step": {
       "user": {
-        "description": "Enter the bulb’s Bluetooth MAC address and its 16-character Tuya Beacon key. Leave the counter at 0 for automatic synchronisation.\n\nDetected local Bluetooth adapters — {adapters}. Use the number after hci. A remote proxy can only receive packets.",
+        "description": "Enter the bulb’s Bluetooth MAC address and its 16-character Tuya Beacon key. Leave the counter at 0 for automatic synchronisation.\\n\\nDetected local Bluetooth adapters — {adapters}. ESPHome needs the Tuya Beacon P1 external component and an encrypted connection. A standard proxy can receive only.",
         "data": {
           "name": "Name",
           "mac": "Bluetooth MAC address (e.g. AA:BB:CC:DD:EE:FF)",
           "beacon_key": "Beacon key",
           "adapter": "Local Bluetooth adapter index (0 for hci0)",
-          "next_counter": "Initial counter"
+          "next_counter": "Initial counter",
+          "transport": "Transmitter",
+          "esphome_entry": "ESPHome transmitter"
+        },
+        "data_description": {
+          "transport": "A backup can take over before a broadcast starts. Home Assistant never repeats an uncertain transmission on the backup.",
+          "esphome_entry": "Choose a connected ESPHome node with encrypted API access and the Tuya Beacon P1 component. Leave blank for local Bluetooth only."
         }
       },
       "reconfigure": {
@@ -24,7 +30,11 @@
       "invalid_key": "The Beacon key must contain exactly 16 ASCII characters.",
       "invalid_counter": "Enter a counter between 0 and 16777215.",
       "invalid_adapter": "Use an adapter index between 0 and 65534.",
-      "invalid_input": "Check the values and try again."
+      "invalid_input": "Check the values and try again.",
+      "select_esphome": "Select the ESPHome transmitter.",
+      "esphome_offline": "Check that the selected ESPHome node is online in Home Assistant. If you replaced it, select the new entry.",
+      "esphome_insecure": "Enable ESPHome API encryption with a private key and reconnect the node before sending commands.",
+      "esphome_incompatible": "Install the Tuya Beacon P1 component on the ESPHome node. A standard Bluetooth proxy cannot transmit these commands."
     },
     "abort": {
       "already_configured": "This Tuya Beacon P1 bulb is already configured.",
@@ -85,7 +95,14 @@
           "adapter_timeout": "Timed out",
           "permission_denied": "Permission denied",
           "send_failed": "Communication failed",
-          "cleanup_failed": "Slot release failed"
+          "cleanup_failed": "Slot release failed",
+          "esphome_offline": "ESPHome offline",
+          "esphome_insecure": "ESPHome encryption required",
+          "esphome_incompatible": "P1 action missing or incompatible",
+          "esphome_unavailable": "ESPHome radio unavailable",
+          "esphome_rejected": "ESPHome rejected the request",
+          "esphome_uncertain": "ESPHome result unknown",
+          "backup_active": "Using backup transmitter"
         }
       },
       "proxy_rssi": {
@@ -203,12 +220,30 @@
     },
     "light_disabled": {
       "message": "Enable the light entity to use this control."
+    },
+    "esphome_offline": {
+      "message": "Check that the selected ESPHome node is online in Home Assistant. If you replaced it, select the new entry."
+    },
+    "esphome_insecure": {
+      "message": "Enable ESPHome API encryption with a private key and reconnect the node before sending commands."
+    },
+    "esphome_incompatible": {
+      "message": "Install the Tuya Beacon P1 component on the ESPHome node. A standard Bluetooth proxy cannot transmit these commands."
+    },
+    "esphome_unavailable": {
+      "message": "The node could not start this broadcast. Check Bluetooth on the node and try again when the radio is free."
+    },
+    "esphome_rejected": {
+      "message": "Check the list of allowed bulb addresses in the ESPHome firmware. The node rejected the P1 frame or its duration."
+    },
+    "esphome_uncertain": {
+      "message": "The ESPHome node did not confirm a complete broadcast. The bulb may have received it. Check the light before trying again."
     }
   },
   "issues": {
     "adapter_missing": {
       "title": "Bluetooth adapter {adapter} is missing",
-      "description": "Check the USB connection on the Home Assistant host. If you use a virtual machine, check USB passthrough. Compare the configured index with the detected adapters. Bluetooth proxies can receive packets but cannot transmit these commands."
+      "description": "Check the USB connection and virtual machine passthrough. Compare the selected index with the detected adapters. To send through ESPHome, configure an encrypted node with the P1 component."
     },
     "adapter_off": {
       "title": "Bluetooth adapter {adapter} is off",
@@ -245,6 +280,34 @@
     "receiver_unavailable": {
       "title": "Bluetooth reception is unavailable for {name}",
       "description": "Check the Home Assistant Bluetooth integration. Reload this bulb entry after Bluetooth starts. Signal strength and counter corrections require a working receiver."
+    },
+    "esphome_offline": {
+      "title": "ESPHome offline ({adapter})",
+      "description": "Check that the selected ESPHome node is online in Home Assistant. If you replaced it, select the new entry."
+    },
+    "esphome_insecure": {
+      "title": "ESPHome encryption required ({adapter})",
+      "description": "Enable ESPHome API encryption with a private key and reconnect the node before sending commands."
+    },
+    "esphome_incompatible": {
+      "title": "P1 action missing or incompatible ({adapter})",
+      "description": "Install the Tuya Beacon P1 component on the ESPHome node. A standard Bluetooth proxy cannot transmit these commands."
+    },
+    "esphome_unavailable": {
+      "title": "ESPHome radio unavailable ({adapter})",
+      "description": "The node could not start this broadcast. Check Bluetooth on the node and try again when the radio is free."
+    },
+    "esphome_rejected": {
+      "title": "ESPHome rejected the request ({adapter})",
+      "description": "Check the list of allowed bulb addresses in the ESPHome firmware. The node rejected the P1 frame or its duration."
+    },
+    "esphome_uncertain": {
+      "title": "ESPHome result unknown ({adapter})",
+      "description": "The ESPHome node did not confirm a complete broadcast. The bulb may have received it. Check the light before trying again."
+    },
+    "backup_active": {
+      "title": "Using backup transmitter ({adapter})",
+      "description": "The preferred transmitter reported a problem. Check both radios in the Bluetooth adapter attributes and the last error in Transmitter health."
     }
   },
   "options": {
@@ -266,10 +329,12 @@
           "reapply_settings": "Reapply brightness and colour after a power cut",
           "night_limit": "Night mode maximum brightness",
           "night_kelvin": "Night mode white temperature",
-          "transition_seconds": "Default transition"
+          "transition_seconds": "Default transition",
+          "transport": "Transmitter",
+          "esphome_entry": "ESPHome transmitter"
         },
         "data_description": {
-          "adapter": "Preferred local controller. Use 0 for hci0. Bluetooth proxies can only receive Beacon packets.",
+          "adapter": "Preferred local controller. Use 0 for hci0. ESPHome only ignores this setting.",
           "restore_state": "Restore power, brightness and colour in Home Assistant. This sends no commands at startup.",
           "warm_kelvin": "Enter the measured temperature at the warm end. The default is 2000 K.",
           "cool_kelvin": "Enter the measured temperature at the cool end. The default is 6500 K.",
@@ -282,7 +347,9 @@
           "reapply_settings": "Send the previous settings only if the estimated state is on. Night mode takes priority. This never restores a timer.",
           "night_limit": "Use the Night mode switch on the device page to enable this limit.",
           "night_kelvin": "Night mode uses white for all requests, including favourites. The calibrated range applies.",
-          "transition_seconds": "Set 0 for immediate changes. An explicit transition overrides this value. Short fades can use a single step."
+          "transition_seconds": "Set 0 for immediate changes. An explicit transition overrides this value. Short fades can use a single step.",
+          "transport": "A backup can take over before a broadcast starts. Home Assistant never repeats an uncertain transmission on the backup.",
+          "esphome_entry": "Choose a connected ESPHome node with encrypted API access and the Tuya Beacon P1 component. Leave blank for local Bluetooth only."
         },
         "sections": {
           "favourite_1": {
@@ -333,7 +400,11 @@
       "whole_number": "Enter a whole number.",
       "invalid_sibling": "Choose an enabled, registered light that reports its own availability. Groups, templates and Beacon bulbs are unsuitable.",
       "need_sibling": "Select a light on the same wall switch before enabling automatic restoration.",
-      "black_colour": "Choose a colour other than black for each colour favourite. Use brightness to dim it."
+      "black_colour": "Choose a colour other than black for each colour favourite. Use brightness to dim it.",
+      "select_esphome": "Select the ESPHome transmitter.",
+      "esphome_offline": "Check that the selected ESPHome node is online in Home Assistant. If you replaced it, select the new entry.",
+      "esphome_insecure": "Enable ESPHome API encryption with a private key and reconnect the node before sending commands.",
+      "esphome_incompatible": "Install the Tuya Beacon P1 component on the ESPHome node. A standard Bluetooth proxy cannot transmit these commands."
     },
     "abort": {
       "entry_missing": "This bulb is no longer configured."
@@ -352,6 +423,14 @@
       "options": {
         "white": "White",
         "colour": "Colour"
+      }
+    },
+    "transport": {
+      "options": {
+        "bluez": "Local Bluetooth only (BlueZ)",
+        "esphome": "ESPHome only",
+        "esphome_first": "ESPHome with local Bluetooth backup",
+        "bluez_first": "Local Bluetooth with ESPHome backup"
       }
     }
   }

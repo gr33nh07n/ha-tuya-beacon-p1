@@ -327,7 +327,11 @@ class B509Z2Light(LightEntity, RestoreEntity):
                     )
 
             frame_seconds = self._settings.burst_ms / 1000
-            if self._device.adapter.info and self._device.adapter.info.interval_control is False:
+            if (
+                self._device.adapter.name != "ESPHome"
+                and self._device.adapter.info
+                and self._device.adapter.info.interval_control is False
+            ):
                 frame_seconds = max(frame_seconds, FALLBACK_MIN_FRAME_SECONDS)
             steps = current.steps(
                 target, seconds, frame_seconds + 0.25, starting=not self.is_on, stopping=stopping

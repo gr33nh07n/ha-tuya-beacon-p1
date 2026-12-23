@@ -35,6 +35,8 @@ from .const import (
     STORAGE_VERSION,
 )
 from .countdown import MAX_COUNTDOWN, Countdown
+from .esphome import ESPHomeError
+from .esphome import async_transmit as async_transmit_esphome
 from .protocol import (
     MGMT_OP_ADD_EXT_ADV_PARAMS,
     MGMT_OP_READ_ADV_FEATURES,
@@ -76,6 +78,7 @@ class EffectInterrupted(Exception):
 
 
 PLATFORMS = ["binary_sensor", "button", "light", "number", "sensor", "switch"]
+_BEFORE_DATA = (MGMT_OP_READ_INFO, MGMT_OP_READ_ADV_FEATURES, MGMT_OP_ADD_EXT_ADV_PARAMS)
 _DUPLICATE_REPLY_WINDOW_SECONDS = 3.0
 _LOGGER = logging.getLogger(__name__)
 
@@ -114,8 +117,14 @@ class B509Z2Device:
         self._effect: asyncio.Event | None = None
         self._running_effect: asyncio.Event | None = None
         adapters = self.hass.data.setdefault(f"{DOMAIN}_adapters", {})
-        selection = self.settings.adapter, self.settings.auto_adapter
-        self.adapter = adapters.setdefault(selection, AdapterMonitor(self.hass, *selection))
+        monitor = AdapterMonitor(
+            self.hass,
+            self.settings.adapter,
+            self.settings.auto_adapter,
+            self.settings.transport,
+            self.settings.esphome_entry,
+        )
+        self.adapter = adapters.setdefault(monitor.selection, monitor)
         self._key = self.entry.data[CONF_KEY]
         self._mac_bytes: bytes | None = None
         self._adv_name: str | None = None
@@ -559,8 +568,9 @@ class B509Z2Device:
         command: str,
         value: int | tuple[int, int, int] | None,
         seconds: float,
+        route: str,
     ) -> None:
-        """Build and advertise one P1 frame through BlueZ."""
+        """Use the same encrypted payload for both radios."""
         if self._adv_name is None:
             raise HomeAssistantError(
                 "Waiting for the first 0xD007 heartbeat from the bulb to detect its MAC address (~20s)"
@@ -568,29 +578,39 @@ class B509Z2Device:
         advertising_data = build_advertising_data(
             self._key, prefix, counter, command, value, adv_name=self._adv_name
         )
-        _LOGGER.debug(
-            "Sending %s: header=%s counter=0x%06x seconds=%.2f adapter=hci%s",
-            command,
-            prefix,
-            counter,
-            seconds,
-            self.adapter.index,
-        )
-        job = self.hass.async_add_executor_job(
-            transmit, self.adapter.index, advertising_data, seconds, self.adapter.identity
-        )
+        _LOGGER.debug("Sending %s through %s for %.2f seconds", command, route, seconds)
+        if route == "esphome":
+            job = asyncio.create_task(
+                async_transmit_esphome(
+                    self.hass, self.adapter.node, advertising_data, round(seconds * 1000)
+                )
+            )
+        else:
+            job = self.hass.async_add_executor_job(
+                transmit, self.adapter.index, advertising_data, seconds, self.adapter.identity
+            )
         try:
             try:
                 released = await asyncio.shield(job)
-            except asyncio.CancelledError:
-                # Hold the lock until the executor releases the slot.
-                released = await job
-                self.adapter.record_transmission(None if released else "cleanup_failed")
-                raise
+            except asyncio.CancelledError as cancelled:
+                # Wait for cleanup. A concurrent rejection must never turn a
+                # cancelled action into a new attempt on the other radio.
+                try:
+                    released = await job
+                except ESPHomeError as error:
+                    self.adapter.record_transmission(error.reason, route)
+                except (OSError, RuntimeError) as error:
+                    self.adapter.record_transmission(error_reason(error))
+                else:
+                    self.adapter.record_transmission(None if released else "cleanup_failed", route)
+                raise cancelled from None
+        except ESPHomeError as error:
+            self.adapter.record_transmission(error.reason, route)
+            raise
         except (OSError, RuntimeError) as error:
             self.adapter.record_transmission(error_reason(error))
             raise
-        self.adapter.record_transmission(None if released else "cleanup_failed")
+        self.adapter.record_transmission(None if released else "cleanup_failed", route)
         _LOGGER.debug("Tuya P1 %s advertising completed", command)
 
     async def _async_wait_for_reply(self, before_seq: int, wait_seconds: float) -> bool:
@@ -664,7 +684,7 @@ class B509Z2Device:
                 pass
             except (OSError, RuntimeError, ValueError) as error:
                 reason = error_reason(error)
-                values = {"adapter": self.adapter.name}
+                values = {"adapter": f"hci{self.adapter.index}"}
                 if reason == "send_failed":
                     values["detail"] = str(error)
                 raise HomeAssistantError(
@@ -686,9 +706,35 @@ class B509Z2Device:
     async def _burst(
         self, prefix: str, command: str, value: int | tuple[int, int, int] | None, ping: bool
     ) -> tuple[int, int, datetime]:
-        """Rediscover a missing controller once before a write has started."""
-        for route in range(2):
-            async with self.adapter.radio():
+        """Use a backup only when the preferred radio definitely did not send."""
+        routes = self.adapter.burst_routes()
+        for route in routes:
+            try:
+                return await self._burst_on(route, prefix, command, value, ping)
+            except ESPHomeError as error:
+                if route == routes[-1] or error.reason not in (
+                    "esphome_offline",
+                    "esphome_unavailable",
+                    "esphome_incompatible",
+                    "esphome_insecure",
+                ):
+                    raise
+            except ManagementError as error:
+                if route == routes[-1] or error.opcode not in _BEFORE_DATA:
+                    raise
+        raise AssertionError("unreachable")
+
+    async def _burst_on(
+        self,
+        route: str,
+        prefix: str,
+        command: str,
+        value: int | tuple[int, int, int] | None,
+        ping: bool,
+    ) -> tuple[int, int, datetime]:
+        """Rediscover a missing local controller once before a write has started."""
+        for attempt in range(2):
+            async with self.adapter.radio(route):
                 index = self.adapter.index
                 if self._unloaded:
                     raise HomeAssistantError("This bulb has been unloaded")
@@ -707,22 +753,20 @@ class B509Z2Device:
                         command,
                         value,
                         BOOTSTRAP_SECONDS if ping else self.settings.burst_ms / 1000,
+                        route,
                     )
                 except ManagementError as error:
                     if (
                         not self.adapter.automatic
-                        or route
+                        or attempt
                         or error.status != 0x11
-                        or error.opcode
-                        not in (
-                            MGMT_OP_READ_INFO,
-                            MGMT_OP_READ_ADV_FEATURES,
-                            MGMT_OP_ADD_EXT_ADV_PARAMS,
-                        )
+                        or error.opcode not in _BEFORE_DATA
                     ):
                         raise
                     missing = error
-                except asyncio.CancelledError:
+                except (asyncio.CancelledError, ESPHomeError) as error:
+                    if isinstance(error, ESPHomeError) and error.reason != "esphome_uncertain":
+                        raise
                     if before == self._reply_seq:
                         self.counter = (sent + 1) & 0xFFFFFF
                     raise
@@ -731,7 +775,7 @@ class B509Z2Device:
             # These errors precede the advertising data. Never repeat a burst
             # on another controller after an ambiguous write or a timeout.
             await self.adapter.async_check()
-            if self.adapter.index == index or self.adapter.status != "ready":
+            if self.adapter.index == index or self.adapter.local_status != "ready":
                 raise missing
         raise AssertionError("unreachable")
 

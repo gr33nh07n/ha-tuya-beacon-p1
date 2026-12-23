@@ -85,6 +85,7 @@ class SettingsTests(BulbTests):
             defaults,
             dict(
                 adapter=0,
+                transport="bluez",
                 restore_state=True,
                 warm_kelvin=2000,
                 cool_kelvin=6500,
@@ -190,10 +191,10 @@ class SettingsTests(BulbTests):
         self.make_bulb(adapter=2, advertising_ms=350)
         await self.light.async_turn_on()
         self.assertEqual(self.device.adapter.index, 2)
-        self.assertEqual(self.tx.await_args.args[-1], 0.35)
+        self.assertEqual(self.tx.await_args.args[4:], (0.35, "bluez"))
         self.assertEqual(self.device._async_wait_for_reply.await_args.args[-1], 0.25)
         await self.device.async_recover_after_power_loss()
-        self.assertEqual([c.args[-1] for c in self.tx.await_args_list], [0.35, 0.6, 0.35])
+        self.assertEqual([c.args[4] for c in self.tx.await_args_list], [0.35, 0.6, 0.35])
         self.assertEqual(
             [c.args[-1] for c in self.device._async_wait_for_reply.await_args_list],
             [0.25, 4.0, 2.0],

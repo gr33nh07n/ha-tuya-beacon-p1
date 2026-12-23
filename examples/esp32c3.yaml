@@ -1,0 +1,41 @@
+# Keep examples/ and components/ together, or adjust the local source path.
+# Change the board and example bulb address to match your hardware.
+esphome:
+  name: beacon-transmitter
+  min_version: 2026.12.2
+
+esp32:
+  board: esp32-c3-devkitm-1
+  framework:
+    type: esp-idf
+
+logger:
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+api:
+  encryption:
+    key: !secret beacon_transmitter_api
+
+ota:
+  - platform: esphome
+    encryption:
+
+esp32_ble_tracker:
+  scan_parameters:
+    active: false
+
+bluetooth_proxy:
+  active: true
+
+external_components:
+  - source:
+      type: local
+      path: ../components
+    components: [tuya_beacon_p1]
+
+tuya_beacon_p1:
+  bulbs:
+    - "AA:BB:CC:DD:EE:FF"

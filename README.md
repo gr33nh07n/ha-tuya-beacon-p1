@@ -4,6 +4,121 @@ Local, cloud-free Home Assistant custom integration for **Tuya Beacon P1** smart
 
 Unlike standard Tuya BLE devices (supported by `ha_tuya_ble`), Tuya Beacon P1 bulbs do **not** use GATT connections. They communicate via encrypted, connectionless BLE advertisements (XXTEA + CRC-8).
 
+## ESPHome transmission in 1.0.0
+
+Send commands from a nearby ESP32 Bluetooth proxy with the
+[Tuya Beacon P1 component](components/tuya_beacon_p1). An ESPHome-only
+installation needs no Bluetooth adapter on the Home Assistant host.
+Upgrades keep local Bluetooth selected until you change the bulb settings.
+
+Home Assistant builds the encrypted frame and keeps the Beacon key and
+rolling counter. The ESP32 receives the 31-byte packet and duration over
+the existing encrypted ESPHome API. It advertises the packet at 100–120 ms
+intervals, then reports the Bluetooth controller's stop result. The bulb
+usually sends no acknowledgement. **Transmitter health** reports the
+radio result. Check the physical light separately.
+
+### Choose the transmitter
+
+Use **Settings → Devices & services → Tuya Beacon P1 (B509Z2) → Configure**.
+New installations have the same choices during setup.
+
+| Transmitter | Behaviour |
+|---|---|
+| Local Bluetooth only (BlueZ) | Default. Use the selected Linux controller. |
+| ESPHome only | Use the selected ESPHome node. Ignore the local adapter settings. |
+| ESPHome with local Bluetooth backup | Prefer the ESP32. Use BlueZ when the node is offline or cannot start the burst. |
+| Local Bluetooth with ESPHome backup | Prefer BlueZ. Use the ESP32 if the local adapter is unavailable or rejects preparation of the burst. |
+
+For either backup setting, set both the preferred local adapter index and
+**ESPHome transmitter**. Select a connected node with the component installed.
+The integration uses the selected Home Assistant entry, so renaming a device
+does not redirect commands. Select the new entry if you replace the node.
+
+Each burst uses one radio. A confirmed failure before transmission can
+use the other radio. If the connection drops after dispatch, the result
+is uncertain. The integration reports the error and reserves the counter.
+It never resends that uncertain frame on the backup. A verified counter
+correction from the bulb still allows the normal single retry. A rejection
+of the bulb address or frame does not trigger a backup send.
+
+### Prepare the ESP32
+
+Tested with ESPHome 2026.12.2 on an ESP32-C3 running ESP-IDF and Home
+Assistant Core 2026.12.3. The component uses ESPHome's native action
+responses and BLE event callbacks. Check compatibility before changing
+ESPHome versions. Standard Bluetooth proxies remain useful receivers.
+
+1. Back up the node configuration. Keep a working recovery image and a
+   USB recovery method. If the node also runs sensors, allow for a brief
+   interruption during installation.
+2. Copy the [component folder](components/tuya_beacon_p1) from this version
+   to `components/tuya_beacon_p1` beside the node's YAML file. Updating
+   the Home Assistant integration does not update the ESP32 firmware.
+3. Enable ESPHome API encryption with a private per-node key. Use a
+   randomly generated 32-byte key in Base64 format. Keep it in ESPHome
+   secrets. Secure firmware updates too. For a new device or a device
+   without encrypted uploads, use USB for the first protected installation.
+4. Merge these settings into the existing node configuration. Keep the
+   existing board, network, sensors, Bluetooth tracker and proxy settings.
+   Avoid duplicate top-level YAML keys. Replace the example address with
+   the bulb's Bluetooth MAC address. Add one entry per permitted bulb.
+
+```yaml
+api:
+  encryption:
+    key: !secret beacon_transmitter_api
+
+ota:
+  - platform: esphome
+    encryption:
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [tuya_beacon_p1]
+
+tuya_beacon_p1:
+  bulbs:
+    - "AA:BB:CC:DD:EE:FF"
+```
+
+5. Validate and compile the complete configuration. Check that the image
+   fits the device's application partition. Install it and reconnect the
+   node to Home Assistant's **ESPHome** integration.
+6. Confirm that the node offers the `tuya_beacon_p1_send` action. Select
+   the node in the bulb settings. Test a light command while watching
+   the physical bulb. Check **Transmitter health → last_transmitter**
+   and verify a fresh **Last seen** time.
+
+The [complete example](examples/esp32c3.yaml) includes the tracker and
+Bluetooth proxy for a new node. Its relative source path assumes this
+repository's layout. Keep `esp32_ble.advertising` disabled. The transmitter
+needs exclusive use of legacy advertising and cannot share it with a BLE
+server, beacon or another custom advertiser. Passive scanning and normal
+Bluetooth proxy connections use separate operations.
+
+The node accepts only P1 envelopes for the configured bulb addresses, with
+a duration of 300–1500 ms. The ESP32 cannot authenticate the encrypted
+contents independently. Protect the API key and limit access to the native
+action. Requests without a response ID and overlapping broadcasts are
+rejected. If the radio fails to confirm a stop, the component keeps trying
+to stop it and refuses new bursts. Check the device logs if this persists.
+
+### Check or undo the change
+
+The **Bluetooth adapter** sensor shows the selected radio. Its attributes
+show the mode and each configured radio's status. **Transmitter health**
+records the last successful radio and the most recent failure. An ESPHome
+readiness check only inspects the connection and action. It sends nothing.
+Receiver RSSI cannot prove that the bulb received a command.
+
+To revert, choose **Local Bluetooth only (BlueZ)** and save. Verify local
+control before removing the external component from the ESP32. Keep the
+encrypted API and OTA settings. The same bulb entry, light, groups, timer
+and automations continue to work.
+
 ## Advanced controls in 0.9.4
 
 Open **Settings → Devices & services → Tuya Beacon P1 (B509Z2)**. Select
@@ -313,10 +428,10 @@ Open the bulb in **Settings → Devices & services**. The **Diagnostic** section
 
 | Sensor | What it tells you |
 |---|---|
-| Bluetooth adapter | The active local controller, such as `hci0`. Its attributes list detected adapters, power, Bluetooth LE, free and total advertising slots, and interval support. |
+| Bluetooth adapter | The selected radio, such as `hci0` or ESPHome. Local controller attributes include detected adapters, power, Bluetooth LE, free and total advertising slots, and interval support. |
 | Signal strength (RSSI) | The strength of the latest verified bulb packet in dBm. A value of −60 dBm is stronger than −80 dBm. The `receiver` attribute shows which scanner supplied the reading when available. |
 | Last seen | When Home Assistant received the last verified packet. The sensor can restore its timestamp across restarts. |
-| Transmitter health | Local controller readiness and transmission errors. Attributes show the last successful transmission, last failure and last error since setup. |
+| Transmitter health | Radio readiness and transmission errors. Attributes show the last successful transmitter and time, last failure and last error since setup. |
 
 ### Compare Bluetooth proxies
 
@@ -334,12 +449,12 @@ or entry reload. A proxy needs to report a reception time to appear.
 
 ### Where the commands go
 
-Home Assistant sends commands through the **local Linux Bluetooth adapter**.
+By default Home Assistant uses the **local Linux Bluetooth adapter**.
 For a virtual machine, pass the adapter through to the guest. The setup form
 lists local adapter indexes. Existing entries keep their preferred index.
 
 An ESPHome Bluetooth proxy can hear packets from the bulb. Its standard proxy
-API cannot send the custom P1 advertisements. Home Assistant chooses which
+API needs the external P1 component to send advertisements. Home Assistant chooses which
 receiver supplies a packet. If the receiver changes, RSSI readings can change
 even when the bulb stays in the same place. A strong proxy reading does not
 measure the signal from the local transmitter to the bulb.
@@ -350,9 +465,9 @@ keeps its original age. Restoring the timestamp alone never turns on connectivit
 
 ### Repairs and troubleshooting
 
-The integration checks each local controller at setup and once a minute when
-the radio is idle. The checks only read controller information. **Ready** means
-the adapter passed those checks or successfully advertised a command. The
+The integration checks the selected radios at setup and once a minute when
+the radio is idle. The checks read controller or API information. **Ready** means
+the selected transmitter passed the checks or successfully advertised a command. The
 bulb does not normally acknowledge a light command.
 
 Open **Settings → System → Repairs** for a failed transmission, a receiver
@@ -375,21 +490,24 @@ installation before switching. Keep the device entry and replace the integration
 directory as a unit. Use only one update source for this domain.
 
 Each bulb processes one action at a time. Bulbs on the same adapter take turns
-advertising. The integration checks for a free slot, requests a five-second
+advertising. BlueZ checks for a free slot and requests a five-second
 timeout where supported and releases the confirmed slot after transmission.
 Other applications can still claim a slot between the check and allocation.
 
 A normal command waits an extra 250 ms for a delayed counter correction.
 If the bulb requests another correction after one retry, use the recovery button.
 For BlueZ error `0x11`, check the adapter index and USB pass-through on the
-Home Assistant host. A Bluetooth proxy can receive replies but cannot send
-these commands.
+Home Assistant host. To send through an ESPHome proxy, install the external
+component and select it in the bulb settings.
 
 Run `python -m unittest discover -s tests` in a Home Assistant Core Python environment.
-Tests use simulated radio traffic.
+Tests use simulated radio traffic. Install the ESPHome integration's
+`aioesphomeapi` dependency for those tests. Run `python3 tests/firmware/run.py`
+with a C++17 compiler to simulate the firmware's Bluetooth event handling.
 
 ## Features
 
+- **ESPHome transmission** supports an encrypted ESP32 proxy, an optional backup radio and hosts without a local Bluetooth adapter.
 - **Advanced controls** include a power restoration policy, optional setting restoration, night mode, transitions, four favourites, key replacement and automatic adapter detection.
 - **Full RGB + CCT light (`COLOR_TEMP` + `HS`)**: power, white brightness (`10–1000`), white colour temperature (`2000–6500 K`), and HSV colour (`DP 11` + `work_mode` `DP 2`).
 - **Switch-off timer** with clock synchronisation, a remaining time sensor and a cancel button.
@@ -400,9 +518,9 @@ Tests use simulated radio traffic.
 
 ## Requirements
 
-- Linux host running Home Assistant with Bluetooth adapter access (e.g. `hci0`).
+- A local Linux Bluetooth controller (for example `hci0`) or an ESPHome node with the P1 component.
 - Home Assistant's built-in **Bluetooth** integration enabled (used passively for `0xD007` `SnReplyResp` and heartbeat reception).
-- For Docker installations, grant raw Bluetooth management permissions:
+- For local BlueZ transmission in Docker, the host must provide access to Bluetooth management operations. ESPHome-only transmission needs no additional host capabilities. A typical BlueZ configuration uses the following settings.
 
 ```yaml
 network_mode: host
@@ -433,7 +551,9 @@ Go to **Settings → Devices & services → Add integration** and search for **T
 | **Name** | Friendly name of the bulb |
 | **MAC address** | Bulb Bluetooth MAC address (e.g. `AA:BB:CC:DD:EE:FF`) — used automatically to derive the advertised local name (`Base64(MAC)[:8]`) and header byte (`CRC-8(MAC)`) |
 | **Beacon key** | 16-character ASCII Tuya Beacon key for the device/home (never share it publicly!) |
-| **Adapter** | Linux Bluetooth adapter index (`0` = `hci0`) |
+| **Transmitter** | Local Bluetooth, ESPHome or a preferred radio with backup |
+| **ESPHome transmitter** | Connected ESPHome entry with the P1 component |
+| **Local Bluetooth adapter index** | Linux Bluetooth adapter index (`0` = `hci0`) |
 | **Initial counter** | Optional (default `0` — auto-resyncs via `SnReplyResp` on first ping/command) |
 
 > **Upgrading from v0.4–v0.6:** Existing entries without `mac` automatically learn and persist the bulb's MAC address from the first authenticated `0xD007` heartbeat packet (~15–25 s after startup).
@@ -482,7 +602,7 @@ Key messages in `plaintext[4:14]`:
 
 - The B509Z2 does not send DP status feedback after normal commands, so power/brightness/colour state is optimistic until a DP upload packet is received.
 - Scene and music modes are not exposed yet (music uses the phone microphone).
-- Tested on Linux/Docker with BlueZ extended advertising.
+- Radio tests cover Linux with BlueZ and an ESP32-C3 using the external ESPHome component. Other boards and stacks need hardware validation.
 
 ## License
 

@@ -19,6 +19,14 @@ CONF_SIBLING = "sibling_light"
 CONF_POWER_RETURN = "power_return"
 CONF_REAPPLY = "reapply_settings"
 CONF_AUTO_ADAPTER = "auto_adapter"
+CONF_TRANSPORT = "transport"
+CONF_ESPHOME_ENTRY = "esphome_entry"
+TRANSPORTS = {
+    "bluez": ("bluez",),
+    "esphome": ("esphome",),
+    "esphome_first": ("esphome", "bluez"),
+    "bluez_first": ("bluez", "esphome"),
+}
 CONF_NIGHT_LIMIT = "night_limit"
 CONF_NIGHT_KELVIN = "night_kelvin"
 CONF_TRANSITION = "transition_seconds"
@@ -69,6 +77,8 @@ class Settings:
     power_return: str = "assume_on"
     reapply: bool = False
     auto_adapter: bool = True
+    transport: str = "bluez"
+    esphome_entry: str | None = None
     night_limit: int = 15
     night_kelvin: int = 2200
     transition: int = 0
@@ -103,6 +113,8 @@ class Settings:
             power_return=options.get(CONF_POWER_RETURN, "assume_on"),
             reapply=options.get(CONF_REAPPLY) is True,
             auto_adapter=options.get(CONF_AUTO_ADAPTER, True),
+            transport=options.get(CONF_TRANSPORT, "bluez"),
+            esphome_entry=options.get(CONF_ESPHOME_ENTRY),
             night_limit=int(options.get(CONF_NIGHT_LIMIT, 15)),
             night_kelvin=int(options.get(CONF_NIGHT_KELVIN, 2200)),
             transition=int(options.get(CONF_TRANSITION, 0)),

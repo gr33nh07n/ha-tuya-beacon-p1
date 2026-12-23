@@ -400,7 +400,11 @@ class B509Z2Sensor(SensorEntity):
         if self.entity_description.key == "rssi":
             return {"receiver": self._device.receiver if self._device.is_online else None}
         if self.entity_description.key == "adapter":
-            return self._device.adapter.adapter_attributes()
+            adapter = self._device.adapter
+            attributes = adapter.adapter_attributes()
+            if adapter.node and (entry := self.hass.config_entries.async_get_entry(adapter.node)):
+                attributes["esphome_node"] = entry.title
+            return attributes
         if self.entity_description.key == "transmitter_health":
             return self._device.adapter.health_attributes()
         return None

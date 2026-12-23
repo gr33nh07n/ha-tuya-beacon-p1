@@ -2,13 +2,19 @@
   "config": {
     "step": {
       "user": {
-        "description": "Inserisci l’indirizzo MAC Bluetooth della lampadina e la chiave Beacon Tuya di 16 caratteri. Lascia il contatore a 0 per la sincronizzazione automatica.\n\nAdattatori Bluetooth locali rilevati — {adapters}. Inserisci il numero dopo hci. Un proxy remoto può solo ricevere pacchetti.",
+        "description": "Inserisci l’indirizzo MAC Bluetooth della lampadina e la chiave Beacon Tuya di 16 caratteri. Lascia il contatore a 0 per la sincronizzazione automatica.\\n\\nAdattatori Bluetooth locali rilevati — {adapters}. ESPHome richiede il componente esterno Tuya Beacon P1 e una connessione cifrata. Un proxy standard può solo ricevere.",
         "data": {
           "name": "Nome",
           "mac": "Indirizzo MAC Bluetooth (ad es. AA:BB:CC:DD:EE:FF)",
           "beacon_key": "Chiave Beacon",
           "adapter": "Indice dell’adattatore Bluetooth locale (0 per hci0)",
-          "next_counter": "Contatore iniziale"
+          "next_counter": "Contatore iniziale",
+          "transport": "Trasmettitore",
+          "esphome_entry": "Trasmettitore ESPHome"
+        },
+        "data_description": {
+          "transport": "La riserva può intervenire prima della trasmissione. Home Assistant non ripete una trasmissione incerta sul dispositivo di riserva.",
+          "esphome_entry": "Scegli un nodo ESPHome connesso con API cifrata e il componente Tuya Beacon P1. Lascia vuoto per il solo Bluetooth locale."
         }
       },
       "reconfigure": {
@@ -24,7 +30,11 @@
       "invalid_key": "La chiave Beacon deve contenere esattamente 16 caratteri ASCII.",
       "invalid_counter": "Inserisci un valore del contatore compreso tra 0 e 16777215.",
       "invalid_adapter": "Usa un indice compreso tra 0 e 65534.",
-      "invalid_input": "Controlla i valori e riprova."
+      "invalid_input": "Controlla i valori e riprova.",
+      "select_esphome": "Seleziona il trasmettitore ESPHome.",
+      "esphome_offline": "Verifica che il nodo ESPHome selezionato sia in linea in Home Assistant. Se lo hai sostituito, seleziona la nuova voce.",
+      "esphome_insecure": "Attiva la cifratura dell’API ESPHome con una chiave privata e riconnetti il nodo prima di inviare comandi.",
+      "esphome_incompatible": "Installa il componente Tuya Beacon P1 sul nodo ESPHome. Un proxy Bluetooth standard non può trasmettere questi comandi."
     },
     "abort": {
       "already_configured": "Questa lampadina Tuya Beacon P1 è già configurata.",
@@ -85,7 +95,14 @@
           "adapter_timeout": "Tempo scaduto",
           "permission_denied": "Permesso negato",
           "send_failed": "Comunicazione non riuscita",
-          "cleanup_failed": "Rilascio dello slot non riuscito"
+          "cleanup_failed": "Rilascio dello slot non riuscito",
+          "esphome_offline": "ESPHome non connesso",
+          "esphome_insecure": "Cifratura ESPHome necessaria",
+          "esphome_incompatible": "Azione P1 assente o incompatibile",
+          "esphome_unavailable": "Radio ESPHome non disponibile",
+          "esphome_rejected": "Richiesta rifiutata da ESPHome",
+          "esphome_uncertain": "Esito ESPHome sconosciuto",
+          "backup_active": "Trasmettitore di riserva in uso"
         }
       },
       "proxy_rssi": {
@@ -203,12 +220,30 @@
     },
     "light_disabled": {
       "message": "Abilita l’entità luce per usare questo comando."
+    },
+    "esphome_offline": {
+      "message": "Verifica che il nodo ESPHome selezionato sia in linea in Home Assistant. Se lo hai sostituito, seleziona la nuova voce."
+    },
+    "esphome_insecure": {
+      "message": "Attiva la cifratura dell’API ESPHome con una chiave privata e riconnetti il nodo prima di inviare comandi."
+    },
+    "esphome_incompatible": {
+      "message": "Installa il componente Tuya Beacon P1 sul nodo ESPHome. Un proxy Bluetooth standard non può trasmettere questi comandi."
+    },
+    "esphome_unavailable": {
+      "message": "Il nodo non ha potuto avviare la trasmissione. Controlla il Bluetooth del nodo e riprova quando la radio è libera."
+    },
+    "esphome_rejected": {
+      "message": "Controlla l’elenco degli indirizzi delle lampadine consentite nel firmware ESPHome. Il nodo ha rifiutato il pacchetto P1 o la durata."
+    },
+    "esphome_uncertain": {
+      "message": "Il nodo ESPHome non ha confermato la trasmissione completa. La lampadina potrebbe aver ricevuto il comando. Controllala prima di riprovare."
     }
   },
   "issues": {
     "adapter_missing": {
       "title": "Adattatore Bluetooth {adapter} assente",
-      "description": "Verifica la connessione USB sul sistema Home Assistant. Se usi una macchina virtuale, verifica il passthrough USB. Confronta l’indice configurato con gli adattatori rilevati. I proxy Bluetooth possono ricevere i pacchetti ma non inviare questi comandi."
+      "description": "Controlla la connessione USB e il passthrough della macchina virtuale. Confronta l’indice selezionato con gli adattatori rilevati. Per trasmettere tramite ESPHome, configura un nodo cifrato con il componente P1."
     },
     "adapter_off": {
       "title": "Adattatore Bluetooth {adapter} spento",
@@ -245,6 +280,34 @@
     "receiver_unavailable": {
       "title": "Ricezione Bluetooth non disponibile per {name}",
       "description": "Controlla l’integrazione Bluetooth di Home Assistant. Ricarica la voce della lampadina dopo l’avvio del Bluetooth. La potenza del segnale e la sincronizzazione del contatore richiedono un ricevitore funzionante."
+    },
+    "esphome_offline": {
+      "title": "ESPHome non connesso ({adapter})",
+      "description": "Verifica che il nodo ESPHome selezionato sia in linea in Home Assistant. Se lo hai sostituito, seleziona la nuova voce."
+    },
+    "esphome_insecure": {
+      "title": "Cifratura ESPHome necessaria ({adapter})",
+      "description": "Attiva la cifratura dell’API ESPHome con una chiave privata e riconnetti il nodo prima di inviare comandi."
+    },
+    "esphome_incompatible": {
+      "title": "Azione P1 assente o incompatibile ({adapter})",
+      "description": "Installa il componente Tuya Beacon P1 sul nodo ESPHome. Un proxy Bluetooth standard non può trasmettere questi comandi."
+    },
+    "esphome_unavailable": {
+      "title": "Radio ESPHome non disponibile ({adapter})",
+      "description": "Il nodo non ha potuto avviare la trasmissione. Controlla il Bluetooth del nodo e riprova quando la radio è libera."
+    },
+    "esphome_rejected": {
+      "title": "Richiesta rifiutata da ESPHome ({adapter})",
+      "description": "Controlla l’elenco degli indirizzi delle lampadine consentite nel firmware ESPHome. Il nodo ha rifiutato il pacchetto P1 o la durata."
+    },
+    "esphome_uncertain": {
+      "title": "Esito ESPHome sconosciuto ({adapter})",
+      "description": "Il nodo ESPHome non ha confermato la trasmissione completa. La lampadina potrebbe aver ricevuto il comando. Controllala prima di riprovare."
+    },
+    "backup_active": {
+      "title": "Trasmettitore di riserva in uso ({adapter})",
+      "description": "Il trasmettitore preferito ha segnalato un problema. Controlla le due radio negli attributi dell’adattatore Bluetooth e l’ultimo errore nello stato del trasmettitore."
     }
   },
   "options": {
@@ -266,10 +329,12 @@
           "reapply_settings": "Ripristina luminosità e colore dopo un’interruzione",
           "night_limit": "Luminosità massima in modalità notte",
           "night_kelvin": "Temperatura del bianco in modalità notte",
-          "transition_seconds": "Transizione predefinita"
+          "transition_seconds": "Transizione predefinita",
+          "transport": "Trasmettitore",
+          "esphome_entry": "Trasmettitore ESPHome"
         },
         "data_description": {
-          "adapter": "Controller locale preferito. Usa 0 per hci0. I proxy Bluetooth possono solo ricevere i pacchetti Beacon.",
+          "adapter": "Controller locale preferito. Usa 0 per hci0. La modalità Solo ESPHome ignora questa impostazione.",
           "restore_state": "Ripristina accensione, luminosità e colore in Home Assistant. Non invia comandi all’avvio.",
           "warm_kelvin": "Inserisci la temperatura misurata al limite caldo. Il valore predefinito è 2000 K.",
           "cool_kelvin": "Inserisci la temperatura misurata al limite freddo. Il valore predefinito è 6500 K.",
@@ -282,7 +347,9 @@
           "reapply_settings": "Invia le impostazioni precedenti solo se la lampadina risulta accesa. La modalità notte ha la priorità. Il timer non viene ripristinato.",
           "night_limit": "Attiva l’interruttore Modalità notte nella pagina del dispositivo per applicare il limite.",
           "night_kelvin": "La modalità notte usa il bianco per ogni richiesta, inclusi i preferiti. Si applica l’intervallo calibrato.",
-          "transition_seconds": "Imposta 0 per modifiche immediate. Una transizione esplicita sostituisce questo valore. Le transizioni brevi possono usare un solo passaggio."
+          "transition_seconds": "Imposta 0 per modifiche immediate. Una transizione esplicita sostituisce questo valore. Le transizioni brevi possono usare un solo passaggio.",
+          "transport": "La riserva può intervenire prima della trasmissione. Home Assistant non ripete una trasmissione incerta sul dispositivo di riserva.",
+          "esphome_entry": "Scegli un nodo ESPHome connesso con API cifrata e il componente Tuya Beacon P1. Lascia vuoto per il solo Bluetooth locale."
         },
         "sections": {
           "favourite_1": {
@@ -333,7 +400,11 @@
       "whole_number": "Inserisci un numero intero.",
       "invalid_sibling": "Scegli una singola luce registrata e abilitata che segnali la propria disponibilità. Escludi gruppi, modelli e lampadine Beacon.",
       "need_sibling": "Scegli una luce sullo stesso interruttore prima di attivare il ripristino automatico.",
-      "black_colour": "Scegli un colore diverso dal nero per ogni preferito a colori. Usa la luminosità per attenuarlo."
+      "black_colour": "Scegli un colore diverso dal nero per ogni preferito a colori. Usa la luminosità per attenuarlo.",
+      "select_esphome": "Seleziona il trasmettitore ESPHome.",
+      "esphome_offline": "Verifica che il nodo ESPHome selezionato sia in linea in Home Assistant. Se lo hai sostituito, seleziona la nuova voce.",
+      "esphome_insecure": "Attiva la cifratura dell’API ESPHome con una chiave privata e riconnetti il nodo prima di inviare comandi.",
+      "esphome_incompatible": "Installa il componente Tuya Beacon P1 sul nodo ESPHome. Un proxy Bluetooth standard non può trasmettere questi comandi."
     },
     "abort": {
       "entry_missing": "Questa lampadina non è più configurata."
@@ -352,6 +423,14 @@
       "options": {
         "white": "Bianco",
         "colour": "Colore"
+      }
+    },
+    "transport": {
+      "options": {
+        "bluez": "Solo Bluetooth locale (BlueZ)",
+        "esphome": "Solo ESPHome",
+        "esphome_first": "ESPHome con Bluetooth locale di riserva",
+        "bluez_first": "Bluetooth locale con ESPHome di riserva"
       }
     }
   }

@@ -24,6 +24,7 @@ from .const import (
     DEFAULT_NAME,
     DOMAIN,
 )
+from .esphome import check_node
 from .protocol import (
     TUYA_BEACON_P1_COMPANY_ID,
     crc8,
@@ -37,6 +38,7 @@ from .settings import (
     CONF_AUTO_ADAPTER,
     CONF_BURST,
     CONF_COOL,
+    CONF_ESPHOME_ENTRY,
     CONF_MERGE,
     CONF_NIGHT_KELVIN,
     CONF_NIGHT_LIMIT,
@@ -46,12 +48,21 @@ from .settings import (
     CONF_REVERSE,
     CONF_SIBLING,
     CONF_TRANSITION,
+    CONF_TRANSPORT,
     CONF_WARM,
     POWER_BEHAVIOURS,
+    TRANSPORTS,
     Favourite,
     Settings,
 )
 from .shared_switch import sibling_entry
+
+
+async def _detected_adapters(hass: HomeAssistant) -> tuple[int, ...]:
+    try:
+        return await hass.async_add_executor_job(detect_adapters)
+    except (OSError, RuntimeError):
+        return ()
 
 
 def _key_field() -> selector.TextSelector:
@@ -124,6 +135,31 @@ def _validate(data: dict) -> str | None:
     return None
 
 
+def _transport_fields(transport: str) -> dict:
+    return {
+        vol.Required(CONF_TRANSPORT, default=transport): _choices(
+            CONF_TRANSPORT, tuple(TRANSPORTS)
+        ),
+        vol.Optional(CONF_ESPHOME_ENTRY): selector.ConfigEntrySelector(
+            selector.ConfigEntrySelectorConfig(integration="esphome")
+        ),
+    }
+
+
+def _validate_transport(hass: HomeAssistant, values: dict, saved: str | None = None) -> str | None:
+    """Require a compatible live transmitter for a new selection, never to deselect one."""
+    if values.get(CONF_TRANSPORT, "bluez") == "bluez":
+        values.pop(CONF_ESPHOME_ENTRY, None)
+        return None
+    node = values.get(CONF_ESPHOME_ENTRY)
+    if not node:
+        return "select_esphome"
+    if node == saved:
+        return None
+    result = check_node(hass, node)
+    return None if result == "ready" else result
+
+
 class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle Tuya Beacon P1 configuration."""
 
@@ -189,6 +225,8 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             if error := _validate(user_input):
                 errors["base"] = error
+            elif error := _validate_transport(self.hass, user_input):
+                errors[CONF_ESPHOME_ENTRY] = error
             else:
                 mac_bytes = normalize_mac(user_input[CONF_MAC])
                 mac_str = format_mac(mac_bytes)
@@ -205,12 +243,14 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     CONF_COUNTER: int(counter_raw, 0),
                     CONF_ADAPTER: int(user_input[CONF_ADAPTER]),
                 }
-                return self.async_create_entry(title=title, data=entry_data)
+                options = {
+                    k: user_input[k]
+                    for k in (CONF_TRANSPORT, CONF_ESPHOME_ENTRY)
+                    if k in user_input
+                }
+                return self.async_create_entry(title=title, data=entry_data, options=options)
 
-        try:
-            indexes = await self.hass.async_add_executor_job(detect_adapters)
-        except (OSError, RuntimeError):
-            indexes = ()
+        indexes = await _detected_adapters(self.hass)
         default = indexes[0] if indexes else DEFAULT_ADAPTER
         if user_input is not None:
             default = user_input.get(CONF_ADAPTER, default)
@@ -219,10 +259,15 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 vol.Required(CONF_NAME, default=DEFAULT_NAME): str,
                 vol.Required(CONF_MAC): str,
                 vol.Required(CONF_KEY): _key_field(),
+                **_transport_fields("bluez"),
                 vol.Optional(CONF_ADAPTER, default=default): vol.Coerce(int),
                 vol.Optional(CONF_COUNTER, default=str(DEFAULT_COUNTER)): str,
             }
         )
+        if user_input is not None:
+            schema = self.add_suggested_values_to_schema(
+                schema, {k: v for k, v in user_input.items() if k != CONF_KEY}
+            )
         return self.async_show_form(
             step_id="user",
             data_schema=schema,
@@ -276,6 +321,7 @@ class OptionsFlow(config_entries.OptionsFlow):
         current = Settings.from_entry(entry)
         schema = vol.Schema(
             {
+                **_transport_fields(current.transport),
                 vol.Required(CONF_ADAPTER, default=current.adapter): _number(0, 65534),
                 vol.Required(CONF_AUTO_ADAPTER, default=current.auto_adapter): bool,
                 vol.Required(CONF_RESTORE, default=current.restore): bool,
@@ -305,6 +351,8 @@ class OptionsFlow(config_entries.OptionsFlow):
         errors = {}
         if user_input is not None:
             values = schema(user_input)
+            if error := _validate_transport(self.hass, values, current.esphome_entry):
+                errors[CONF_ESPHOME_ENTRY] = error
             for key in (
                 CONF_ADAPTER,
                 CONF_WARM,
@@ -341,14 +389,17 @@ class OptionsFlow(config_entries.OptionsFlow):
             if not errors:
                 return self.async_create_entry(title="", data=values)
             schema = self.add_suggested_values_to_schema(schema, user_input)
-        elif current.sibling and (sibling := sibling_entry(self.hass, current.sibling)):
-            # An optional suggestion (not a default) lets the user clear the field.
-            schema = self.add_suggested_values_to_schema(schema, {CONF_SIBLING: sibling.entity_id})
+        else:
+            # Optional suggestions let users clear these fields.
+            suggestions = {}
+            if current.sibling and (sibling := sibling_entry(self.hass, current.sibling)):
+                suggestions[CONF_SIBLING] = sibling.entity_id
+            if current.esphome_entry:
+                suggestions[CONF_ESPHOME_ENTRY] = current.esphome_entry
+            if suggestions:
+                schema = self.add_suggested_values_to_schema(schema, suggestions)
 
-        try:
-            indexes = await self.hass.async_add_executor_job(detect_adapters)
-        except (OSError, RuntimeError):
-            indexes = ()
+        indexes = () if current.transport == "esphome" else await _detected_adapters(self.hass)
         return self.async_show_form(
             step_id="init",
             data_schema=schema,
