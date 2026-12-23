@@ -20,9 +20,11 @@ TUYA_BEACON_P1_CMD_DP_UPLOAD = (0x05, 0x06)
 
 MGMT_EV_CMD_COMPLETE = 0x0001
 MGMT_EV_CMD_STATUS = 0x0002
+MGMT_OP_READ_ADV_FEATURES = 0x003D
 MGMT_OP_REMOVE_ADVERTISING = 0x003F
 MGMT_OP_ADD_EXT_ADV_PARAMS = 0x0054
 MGMT_OP_ADD_EXT_ADV_DATA = 0x0055
+MGMT_ADV_PARAM_TIMEOUT = 1 << 13
 MGMT_ADV_PARAM_INTERVALS = 1 << 14
 # 0x00A0..0x00C0 in BLE 0.625 ms slots = 100..120 ms (valid for non-connectable
 # advertising on both BLE 4.x and 5.x controllers).
@@ -314,102 +316,93 @@ def build_advertising_data(
     return b"\x02\x01\x01\x09\x09" + name_bytes + b"\x11\x07" + encrypted
 
 
+class ManagementError(RuntimeError):
+    """BlueZ rejected a specific management command."""
+
+    def __init__(self, opcode: int, status: int) -> None:
+        self.opcode = opcode
+        self.status = status
+        super().__init__(f"BlueZ Management 0x{opcode:04x} failed: 0x{status:02x}")
+
+
 def _management_command(sock: socket.socket, adapter: int, opcode: int, params: bytes) -> bytes:
+    deadline = time.monotonic() + 3.0
+    sock.settimeout(3.0)
     sock.send(struct.pack("<HHH", opcode, adapter, len(params)) + params)
     while True:
-        packet = sock.recv(1024)
-        if len(packet) < 6:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Bluetooth management reply timed out")
+        sock.settimeout(remaining)
+        packet = sock.recv(4096)
+        if not packet:
+            raise ConnectionError("Bluetooth management socket closed")
+        if len(packet) < 9:
             continue
-        event, index, length = struct.unpack_from("<HHH", packet)
-        if index != adapter or len(packet) != 6 + length:
+        event, index, length, response_opcode, status = struct.unpack_from("<HHHHB", packet)
+        if index != adapter or response_opcode != opcode or len(packet) != 6 + length:
             continue
-        payload = packet[6:]
-        if event == MGMT_EV_CMD_COMPLETE and len(payload) >= 3:
-            response_opcode, status = struct.unpack_from("<HB", payload)
-            if response_opcode != opcode:
-                continue
-            if status:
-                raise RuntimeError(f"BlueZ Management 0x{opcode:04x} failed: 0x{status:02x}")
-            return payload[3:]
-        if event == MGMT_EV_CMD_STATUS and len(payload) >= 3:
-            response_opcode, status = struct.unpack_from("<HB", payload)
-            if response_opcode == opcode:
-                raise RuntimeError(f"BlueZ Management 0x{opcode:04x} failed: 0x{status:02x}")
+        if event not in (MGMT_EV_CMD_COMPLETE, MGMT_EV_CMD_STATUS):
+            continue
+        if status:
+            raise ManagementError(opcode, status)
+        if event == MGMT_EV_CMD_COMPLETE:
+            return packet[9:]
 
 
-def transmit_sequence(
-    adapter: int, advertising_data: list[bytes], intervals: list[float]
-) -> None:
-    """Advertise one or more P1 frames without tearing down the instance."""
-    if os.name != "posix" or not hasattr(socket, "AF_BLUETOOTH"):
-        raise RuntimeError("Tuya Beacon P1 transmission requires Linux Bluetooth support")
-    if not advertising_data or len(advertising_data) != len(intervals):
-        raise ValueError("advertising sequence and intervals must have the same non-zero length")
-    if any(len(data) > 251 for data in advertising_data):
-        raise RuntimeError("advertising payload exceeds controller limit")
-
-    instance = 1
-    sock = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_RAW, socket.BTPROTO_HCI)
-    bound = False
-    try:
-        sock.bind((HCI_DEV_NONE, HCI_CHANNEL_CONTROL))
-        bound = True
-        try:
-            _management_command(sock, adapter, MGMT_OP_REMOVE_ADVERTISING, bytes((instance,)))
-        except RuntimeError:
-            pass
-        fast_params = struct.pack(
-            "<BIHHIIb",
-            instance,
-            MGMT_ADV_PARAM_INTERVALS,
-            0,
-            0,
-            ADV_MIN_INTERVAL,
-            ADV_MAX_INTERVAL,
-            0,
-        )
-        fast_interval = True
-        try:
-            _management_command(sock, adapter, MGMT_OP_ADD_EXT_ADV_PARAMS, fast_params)
-            _LOGGER.debug(
-                "BlueZ accepted fast advertising interval 0x%04x..0x%04x on instance %s",
-                ADV_MIN_INTERVAL,
-                ADV_MAX_INTERVAL,
-                instance,
-            )
-        except RuntimeError as error:
-            # Older kernels/controllers may reject MGMT_ADV_PARAM_INTERVALS and
-            # fall back to the ~1.28 s default interval.
-            fast_interval = False
-            _LOGGER.warning(
-                "BlueZ rejected fast advertising interval (%s); falling back to default interval",
-                error,
-            )
-            default_params = struct.pack("<BIHHIIb", instance, 0, 0, 0, 0, 0, 0)
-            _management_command(sock, adapter, MGMT_OP_ADD_EXT_ADV_PARAMS, default_params)
-
-        for position, (payload, interval) in enumerate(zip(advertising_data, intervals), start=1):
-            hold_seconds = interval if fast_interval else max(interval, FALLBACK_MIN_FRAME_SECONDS)
-            data = bytes((instance, len(payload), 0)) + payload
-            _management_command(sock, adapter, MGMT_OP_ADD_EXT_ADV_DATA, data)
-            _LOGGER.debug(
-                "BlueZ accepted P1 advertising frame %s/%s on instance %s (hold=%.2fs, fast_interval=%s)",
-                position,
-                len(advertising_data),
-                instance,
-                hold_seconds,
-                fast_interval,
-            )
-            time.sleep(hold_seconds)
-    finally:
-        if bound:
-            try:
-                _management_command(sock, adapter, MGMT_OP_REMOVE_ADVERTISING, bytes((instance,)))
-            except RuntimeError:
-                pass
-        sock.close()
+def _free_instance(sock: socket.socket, adapter: int) -> tuple[int, int]:
+    """Read supported flags and occupied advertising instances before allocation."""
+    data = _management_command(sock, adapter, MGMT_OP_READ_ADV_FEATURES, b"")
+    if len(data) < 8 or len(data) != 8 + data[7]:
+        raise RuntimeError("Invalid BlueZ advertising capabilities")
+    flags = int.from_bytes(data[:4], "little")
+    # Prefer the highest slot. Other clients commonly allocate from the bottom.
+    for slot in range(data[6], 0, -1):
+        if slot not in data[8:]:
+            return slot, flags
+    raise RuntimeError("No Bluetooth advertising instance available")
 
 
 def transmit(adapter: int, advertising_data: bytes, seconds: float) -> None:
-    """Advertise one P1 frame through BlueZ's Management API."""
-    transmit_sequence(adapter, [advertising_data], [seconds])
+    """Advertise one legacy P1 frame. The caller serialises access per adapter."""
+    if os.name != "posix" or not hasattr(socket, "AF_BLUETOOTH"):
+        raise RuntimeError("Tuya Beacon P1 transmission requires Linux Bluetooth support")
+    if not 0 <= adapter < HCI_DEV_NONE or len(advertising_data) != 31 or not 0 < seconds <= 2:
+        raise ValueError("Invalid Bluetooth adapter, frame or duration")
+
+    with socket.socket(socket.AF_BLUETOOTH, socket.SOCK_RAW, socket.BTPROTO_HCI) as sock:
+        sock.bind((HCI_DEV_NONE, HCI_CHANNEL_CONTROL))
+        instance, flags = _free_instance(sock, adapter)
+        fast = bool(flags & MGMT_ADV_PARAM_INTERVALS)
+        timeout_flag = flags & MGMT_ADV_PARAM_TIMEOUT
+
+        def configure(use_intervals: bool) -> bytes:
+            # Limit the lifetime in the kernel even if the process exits mid-command.
+            params = struct.pack(
+                "<BIHHIIb", instance,
+                timeout_flag | (MGMT_ADV_PARAM_INTERVALS if use_intervals else 0),
+                0, 5 if timeout_flag else 0, ADV_MIN_INTERVAL if use_intervals else 0,
+                ADV_MAX_INTERVAL if use_intervals else 0, 0,
+            )
+            return _management_command(sock, adapter, MGMT_OP_ADD_EXT_ADV_PARAMS, params)
+
+        try:
+            result = configure(fast)
+        except ManagementError as error:
+            # Only unsupported/invalid interval parameters justify this fallback.
+            if not fast or error.status not in (0x0C, 0x0D):
+                raise
+            fast = False
+            result = configure(False)
+        if not result or result[0] != instance:
+            raise RuntimeError("BlueZ did not confirm the requested advertising instance")
+
+        try:
+            data = bytes((instance, len(advertising_data), 0)) + advertising_data
+            _management_command(sock, adapter, MGMT_OP_ADD_EXT_ADV_DATA, data)
+            time.sleep(seconds if fast else max(seconds, FALLBACK_MIN_FRAME_SECONDS))
+        finally:
+            try:
+                _management_command(sock, adapter, MGMT_OP_REMOVE_ADVERTISING, bytes((instance,)))
+            except (RuntimeError, OSError) as error:
+                _LOGGER.warning("Could not release advertising instance %d: %s", instance, error)

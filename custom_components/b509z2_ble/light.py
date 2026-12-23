@@ -73,7 +73,7 @@ class B509Z2Light(LightEntity):
                 updated = True
         elif dp_id == 3 and dp_type == 2 and len(dp_data) == 4:
             raw = max(10, min(1000, int.from_bytes(dp_data, "big")))
-            self._brightness = round((raw - 10) * 255 / 990)
+            self._brightness = 1 + round((raw - 10) * 254 / 990)
             updated = True
         elif dp_id == 4 and dp_type == 2 and len(dp_data) == 4:
             raw = max(0, min(1000, int.from_bytes(dp_data, "big")))
@@ -118,53 +118,51 @@ class B509Z2Light(LightEntity):
         """Return hue/saturation tuple (0..360, 0..100)."""
         return self._hs_color
 
-    async def _async_send_color(self) -> None:
-        hue = round(self._hs_color[0]) % 360
-        sat = max(0, min(100, round(self._hs_color[1])))
-        val = max(1, min(100, round(self._brightness * 100 / 255)))
-        await self._device.async_send("color", (hue, sat, val))
-
     async def async_turn_on(self, **kwargs: Any) -> None:
-        """Turn on and optionally set color, brightness, and/or color temperature."""
-        brightness = kwargs.get("brightness")
-        kelvin = kwargs.get("color_temp_kelvin")
-        hs_color = kwargs.get("hs_color")
-        if not self._is_on or (brightness is None and kelvin is None and hs_color is None):
-            await self._device.async_send("on")
+        """Apply one complete light request before publishing optimistic state."""
+        async with self._device.operation():
+            brightness = kwargs.get("brightness")
+            kelvin = kwargs.get("color_temp_kelvin")
+            hs = kwargs.get("hs_color")
+            level = self._brightness if brightness is None else max(1, min(255, int(brightness)))
+            if not self._is_on or (brightness is None and kelvin is None and hs is None):
+                await self._device.send_frame("on")
 
-        if hs_color is not None:
-            if self._color_mode != ColorMode.HS:
-                await self._device.async_send("work_mode", 1)
+            if hs is not None or (
+                kelvin is None and brightness is not None and self._color_mode == ColorMode.HS
+            ):
+                hue, saturation = self._hs_color if hs is None else hs
+                colour = (float(hue) % 360, max(0.0, min(100.0, float(saturation))))
+                if self._color_mode != ColorMode.HS:
+                    await self._device.send_frame("work_mode", 1)
+                value = max(1, round(level * 100 / 255))
+                await self._device.send_frame(
+                    "color", (round(colour[0]) % 360, round(colour[1]), value)
+                )
+                self._hs_color = colour
                 self._color_mode = ColorMode.HS
-            self._hs_color = (float(hs_color[0]) % 360.0, max(0.0, min(100.0, float(hs_color[1]))))
-            if brightness is not None:
-                self._brightness = int(brightness)
-            await self._async_send_color()
-        elif kelvin is not None:
-            if self._color_mode != ColorMode.COLOR_TEMP:
-                await self._device.async_send("work_mode", 0)
-                self._color_mode = ColorMode.COLOR_TEMP
-            kelvin = max(MIN_KELVIN, min(MAX_KELVIN, int(kelvin)))
-            value = round((kelvin - MIN_KELVIN) * 1000 / (MAX_KELVIN - MIN_KELVIN))
-            await self._device.async_send("temperature", value)
-            self._color_temp_kelvin = kelvin
-            if brightness is not None:
-                b_value = round(10 + int(brightness) * 990 / 255)
-                await self._device.async_send("brightness", b_value)
-                self._brightness = int(brightness)
-        elif brightness is not None:
-            self._brightness = int(brightness)
-            if self._color_mode == ColorMode.HS:
-                await self._async_send_color()
             else:
-                b_value = round(10 + self._brightness * 990 / 255)
-                await self._device.async_send("brightness", b_value)
-
-        self._is_on = True
-        self.async_write_ha_state()
+                if kelvin is not None:
+                    kelvin = max(MIN_KELVIN, min(MAX_KELVIN, int(kelvin)))
+                    if self._color_mode != ColorMode.COLOR_TEMP:
+                        await self._device.send_frame("work_mode", 0)
+                    raw = round((kelvin - MIN_KELVIN) * 1000 / (MAX_KELVIN - MIN_KELVIN))
+                    await self._device.send_frame("temperature", raw)
+                if brightness is not None:
+                    await self._device.send_frame("brightness", round(10 + (level - 1) * 990 / 254))
+                if kelvin is not None:
+                    self._color_temp_kelvin = kelvin
+                    self._color_mode = ColorMode.COLOR_TEMP
+            if brightness is not None:
+                self._brightness = level
+            self._is_on = True
+            self._attr_assumed_state = True
+            self.async_write_ha_state()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off the light."""
-        await self._device.async_send("off")
-        self._is_on = False
-        self.async_write_ha_state()
+        async with self._device.operation():
+            await self._device.send_frame("off")
+            self._is_on = False
+            self._attr_assumed_state = True
+            self.async_write_ha_state()

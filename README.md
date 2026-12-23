@@ -4,6 +4,27 @@ Local, cloud-free Home Assistant custom integration for **Tuya Beacon P1** smart
 
 Unlike standard Tuya BLE devices (supported by `ha_tuya_ble`), Tuya Beacon P1 bulbs do **not** use GATT connections. They communicate via encrypted, connectionless BLE advertisements (XXTEA + CRC-8).
 
+## Version 0.8.0
+
+This fork builds on [M4th12’s integration](https://github.com/M4th12/ha-tuya-beacon-p1).
+It keeps the original domain, entity identifiers and counter storage. Back up your
+installation before switching. Keep the device entry and replace the integration
+directory as a unit. Use only one update source for this domain.
+
+Each bulb processes one action at a time. Bulbs on the same adapter take turns
+advertising. The integration checks for a free slot, requests a five-second
+timeout where supported and releases the confirmed slot after transmission.
+Other applications can still claim a slot between the check and allocation.
+
+A normal command waits an extra 250 ms for a delayed counter correction.
+If the bulb requests another correction after one retry, use the recovery button.
+For BlueZ error `0x11`, check the adapter index and USB pass-through on the
+Home Assistant host. A Bluetooth proxy can receive replies but cannot send
+these commands.
+
+Run `python -m unittest discover -s tests` in a Home Assistant Core Python environment.
+Tests use simulated radio traffic.
+
 ## Features
 
 - **Full RGB + CCT light (`COLOR_TEMP` + `HS`)**: power, white brightness (`10–1000`), white color temperature (`2000–6500 K`), and HSV color (`DP 11` + `work_mode` `DP 2`).
@@ -21,7 +42,6 @@ Unlike standard Tuya BLE devices (supported by `ha_tuya_ble`), Tuya Beacon P1 bu
 
 ```yaml
 network_mode: host
-privileged: true
 cap_add:
   - NET_ADMIN
   - NET_RAW
@@ -32,7 +52,7 @@ cap_add:
 ### Via HACS (Custom Repository)
 
 1. Open **HACS** → **Integrations** → menu (`⋮`) → **Custom repositories**.
-2. Add `https://github.com/M4th12/ha-tuya-beacon-p1` with category **Integration**.
+2. Add `https://github.com/gr33nh07n/ha-tuya-beacon-p1` with category **Integration**.
 3. Install **Tuya Beacon P1 (B509Z2)** and restart Home Assistant.
 
 ### Manual
@@ -96,7 +116,7 @@ Key messages in `plaintext[4:14]`:
 
 ## Limitations
 
-- The B509Z2 does not send DP status feedback after normal commands, so power/brightness/color state is optimistic until a DP upload packet is received.
+- The B509Z2 does not send DP status feedback after normal commands, so power/brightness/colour state is optimistic until a DP upload packet is received.
 - Scene and music modes are not exposed yet (music uses the phone microphone).
 - Tested on Linux/Docker with BlueZ extended advertising.
 

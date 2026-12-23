@@ -68,6 +68,8 @@ class B509Z2CountdownNumber(NumberEntity):
     async def async_set_native_value(self, value: float) -> None:
         """Send countdown_1 (DP 7) to the bulb."""
         seconds = max(0, min(86400, int(round(value))))
-        await self._device.async_send("countdown", seconds)
-        self._value = float(seconds)
-        self.async_write_ha_state()
+        async with self._device.operation():
+            await self._device.send_frame("countdown", seconds)
+            self._value = float(seconds)
+            self._attr_assumed_state = True
+            self.async_write_ha_state()

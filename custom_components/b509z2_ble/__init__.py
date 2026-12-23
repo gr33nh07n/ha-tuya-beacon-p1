@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 import logging
 import time
@@ -30,6 +31,7 @@ from .const import (
 )
 from .protocol import (
     TUYA_BEACON_P1_COMPANY_ID,
+    ManagementError,
     adv_name_from_mac,
     build_advertising_data,
     crc8,
@@ -67,8 +69,10 @@ class B509Z2Device:
     counter: int
 
     def __post_init__(self) -> None:
-        self._lock = asyncio.Lock()
         self._adapter = self.entry.data[CONF_ADAPTER]
+        self._lock = asyncio.Lock()
+        locks = self.hass.data.setdefault(f"{DOMAIN}_adapter_locks", {})
+        self._radio_lock = locks.setdefault(self._adapter, asyncio.Lock())
         self._key = self.entry.data[CONF_KEY]
         self._mac_bytes: bytes | None = None
         self._adv_name: str | None = None
@@ -373,12 +377,14 @@ class B509Z2Device:
             seconds,
             self._adapter,
         )
-        await self.hass.async_add_executor_job(
-            transmit,
-            self._adapter,
-            advertising_data,
-            seconds,
-        )
+        job = self.hass.async_add_executor_job(transmit, self._adapter, advertising_data, seconds)
+        try:
+            await asyncio.shield(job)
+        except asyncio.CancelledError:
+            # A running executor job cannot be cancelled. Keep the radio lock
+            # until its finally block has released the advertising slot.
+            await job
+            raise
         _LOGGER.debug("Tuya P1 %s advertising completed", command)
 
     async def _async_wait_for_reply(self, before_seq: int, timeout: float) -> bool:
@@ -391,105 +397,80 @@ class B509Z2Device:
             return self._reply_seq != before_seq
         return self._reply_seq != before_seq
 
-    async def async_send(
-        self, command: str, value: int | tuple[int, int, int] | None = None
-    ) -> None:
-        """Send a command, automatically retrying once if the bulb sends SnReplyResp."""
+    @asynccontextmanager
+    async def operation(self) -> AsyncIterator[None]:
+        """Keep a complete user action together, including its state update."""
         async with self._lock:
-            resynced = False
+            if self._unloaded:
+                raise HomeAssistantError("This bulb has been unloaded")
+            before = self._reply_seq
+            start = self.counter
             try:
-                before_seq = self._reply_seq
-                self._reply_event.clear()
-                sent_counter = self.counter
-                await self._async_transmit_frame(
-                    self._prefix, sent_counter, command, value, DEFAULT_SECONDS
-                )
-                if self._reply_seq != before_seq and self.counter != sent_counter:
-                    resynced = True
-                    retry_seq = self._reply_seq
-                    self._reply_event.clear()
-                    retry_counter = self.counter
-                    _LOGGER.info(
-                        "Retrying %s after SnReplyResp using counter=0x%06x",
-                        command,
-                        retry_counter,
-                    )
-                    await self._async_transmit_frame(
-                        self._prefix, retry_counter, command, value, DEFAULT_SECONDS
-                    )
-                    if self._reply_seq == retry_seq or self.counter == retry_counter:
-                        self.counter = (retry_counter + 1) & 0xFFFFFF
-                else:
-                    self.counter = (sent_counter + 1) & 0xFFFFFF
-            except HomeAssistantError:
-                raise
+                yield
             except (OSError, RuntimeError, ValueError) as error:
-                raise HomeAssistantError(f"Tuya P1 command was not sent: {error}") from error
-            await self._async_persist_counter(update_entry=resynced)
+                reason = "send_failed"
+                values = {"adapter": f"hci{self._adapter}"}
+                if isinstance(error, ManagementError):
+                    reason = {
+                        0x08: "adapter_timeout",
+                        0x11: "adapter_missing",
+                        0x0F: "adapter_off",
+                        0x0A: "adapter_busy",
+                        0x14: "permission_denied",
+                    }.get(error.status, reason)
+                elif isinstance(error, PermissionError):
+                    reason = "permission_denied"
+                elif isinstance(error, TimeoutError):
+                    reason = "adapter_timeout"
+                if reason == "send_failed":
+                    values["detail"] = str(error)
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key=reason,
+                    translation_placeholders=values,
+                ) from error
+            finally:
+                if self.counter != start or self._reply_seq != before:
+                    await self._async_persist_counter(update_entry=self._reply_seq != before)
+
+    async def send_frame(
+        self, command: str, value: int | tuple[int, int, int] | None = None,
+        *, wait: float = 0.25,
+    ) -> None:
+        """Send within an operation. Retry once after a counter correction."""
+        ping = command == "bootstrap"
+        prefix = "03" + self._prefix[2:] if ping else self._prefix
+        for attempt in range(2):
+            async with self._radio_lock:
+                if self._unloaded:
+                    raise HomeAssistantError("This bulb has been unloaded")
+                before = self._reply_seq
+                self._reply_event.clear()
+                sent = self.counter
+                try:
+                    await self._async_transmit_frame(
+                        prefix, sent, command, value, BOOTSTRAP_SECONDS if ping else DEFAULT_SECONDS
+                    )
+                except asyncio.CancelledError:
+                    if before == self._reply_seq:
+                        self.counter = (sent + 1) & 0xFFFFFF
+                    raise
+            if self._reply_seq == before:
+                # Reserve the next number before waiting. A late correction
+                # supersedes it, even if the caller cancels during the wait.
+                self.counter = (sent + 1) & 0xFFFFFF
+            if not await self._async_wait_for_reply(before, wait):
+                return
+            if ping:
+                return
+            if attempt:
+                raise HomeAssistantError(translation_domain=DOMAIN, translation_key="sync_failed")
 
     async def async_recover_after_power_loss(self) -> None:
-        """Ping the bulb, sync its 24-bit SN from SnReplyResp, and turn it on."""
-        async with self._lock:
-            bootstrap_prefix = "03" + self._prefix[2:]
-            resynced = False
-            try:
-                ping_seq = self._reply_seq
-                self._reply_event.clear()
-                ping_counter = self.counter
-                await self._async_transmit_frame(
-                    bootstrap_prefix, ping_counter, "bootstrap", None, BOOTSTRAP_SECONDS
-                )
-                if await self._async_wait_for_reply(ping_seq, PING_WAIT_SECONDS):
-                    resynced = True
-                    _LOGGER.info(
-                        "Blackout ping resynced counter to 0x%06x; sending ON",
-                        self.counter,
-                    )
-                else:
-                    self.counter = (ping_counter + 1) & 0xFFFFFF
-                    _LOGGER.warning(
-                        "No SnReplyResp received after blackout ping (%.1fs); "
-                        "continuing optimistically with counter=0x%06x",
-                        PING_WAIT_SECONDS,
-                        self.counter,
-                    )
-
-                on_seq = self._reply_seq
-                self._reply_event.clear()
-                on_counter = self.counter
-                await self._async_transmit_frame(
-                    self._prefix, on_counter, "on", None, DEFAULT_SECONDS
-                )
-                if (
-                    await self._async_wait_for_reply(on_seq, REPLY_WAIT_SECONDS)
-                    and self.counter != on_counter
-                ):
-                    resynced = True
-                    retry_seq = self._reply_seq
-                    self._reply_event.clear()
-                    retry_counter = self.counter
-                    _LOGGER.info(
-                        "ON received SnReplyResp; retrying ON with counter=0x%06x",
-                        retry_counter,
-                    )
-                    await self._async_transmit_frame(
-                        self._prefix, retry_counter, "on", None, DEFAULT_SECONDS
-                    )
-                    if self._reply_seq == retry_seq or self.counter == retry_counter:
-                        self.counter = (retry_counter + 1) & 0xFFFFFF
-                else:
-                    self.counter = (on_counter + 1) & 0xFFFFFF
-            except HomeAssistantError:
-                raise
-            except (OSError, RuntimeError, ValueError) as error:
-                raise HomeAssistantError(f"Tuya P1 recovery frame was not sent: {error}") from error
-
-            _LOGGER.info(
-                "Tuya P1 blackout recovery completed (resynced=%s, next_counter=0x%06x)",
-                resynced,
-                self.counter,
-            )
-            await self._async_persist_counter(update_entry=True)
+        """Resynchronise and turn on without interleaving other actions."""
+        async with self.operation():
+            await self.send_frame("bootstrap", wait=PING_WAIT_SECONDS)
+            await self.send_frame("on", wait=REPLY_WAIT_SECONDS)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -507,8 +488,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload Tuya Beacon P1 config entry."""
-    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    if unloaded:
-        device: B509Z2Device = hass.data[DOMAIN].pop(entry.entry_id)
-        device.stop_listening()
-    return unloaded
+    device: B509Z2Device = hass.data[DOMAIN][entry.entry_id]
+    async with device._lock:
+        unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+        if unloaded:
+            device.stop_listening()
+            hass.data[DOMAIN].pop(entry.entry_id)
+        return unloaded

@@ -16,7 +16,7 @@
       "invalid_mac": "Inserisci un indirizzo MAC di 12 cifre esadecimali.",
       "invalid_key": "La chiave Beacon deve contenere esattamente 16 caratteri ASCII.",
       "invalid_counter": "Inserisci un valore del contatore compreso tra 0 e 16777215.",
-      "invalid_adapter": "Inserisci un indice dell’adattatore maggiore o uguale a 0.",
+      "invalid_adapter": "Usa un indice compreso tra 0 e 65534.",
       "invalid_input": "Controlla i valori e riprova."
     },
     "abort": {
@@ -38,6 +38,29 @@
       "countdown": {
         "name": "Timer spegnimento"
       }
+    }
+  },
+  "exceptions": {
+    "adapter_missing": {
+      "message": "Adattatore Bluetooth {adapter} non disponibile. Controlla la connessione USB e, per una macchina virtuale, il passthrough USB."
+    },
+    "adapter_off": {
+      "message": "Adattatore Bluetooth {adapter} spento. Accendilo e riprova."
+    },
+    "adapter_busy": {
+      "message": "Adattatore Bluetooth {adapter} occupato. Riprova tra poco."
+    },
+    "adapter_timeout": {
+      "message": "L’adattatore Bluetooth {adapter} non ha risposto in tempo. Controlla il dispositivo e riprova."
+    },
+    "permission_denied": {
+      "message": "Home Assistant non può gestire l’adattatore Bluetooth {adapter}. Controlla i permessi Bluetooth."
+    },
+    "send_failed": {
+      "message": "Trasmissione Bluetooth su {adapter} non riuscita. {detail}"
+    },
+    "sync_failed": {
+      "message": "La lampadina ha richiesto una seconda correzione del contatore. Sincronizzala di nuovo e riprova."
     }
   }
 }

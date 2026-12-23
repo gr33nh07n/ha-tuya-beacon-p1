@@ -16,7 +16,7 @@
       "invalid_mac": "Enter a MAC address with 12 hexadecimal digits.",
       "invalid_key": "The Beacon key must contain exactly 16 ASCII characters.",
       "invalid_counter": "Enter a counter between 0 and 16777215.",
-      "invalid_adapter": "Enter an adapter index of 0 or greater.",
+      "invalid_adapter": "Use an adapter index between 0 and 65534.",
       "invalid_input": "Check the values and try again."
     },
     "abort": {
@@ -38,6 +38,29 @@
       "countdown": {
         "name": "Switch-off timer"
       }
+    }
+  },
+  "exceptions": {
+    "adapter_missing": {
+      "message": "Bluetooth adapter {adapter} is unavailable. Check the USB connection and, for a virtual machine, USB passthrough."
+    },
+    "adapter_off": {
+      "message": "Bluetooth adapter {adapter} is powered off. Turn it on and try again."
+    },
+    "adapter_busy": {
+      "message": "Bluetooth adapter {adapter} is busy. Try again shortly."
+    },
+    "adapter_timeout": {
+      "message": "Bluetooth adapter {adapter} did not respond in time. Check the controller and try again."
+    },
+    "permission_denied": {
+      "message": "Home Assistant cannot manage Bluetooth adapter {adapter}. Check Bluetooth permissions."
+    },
+    "send_failed": {
+      "message": "Bluetooth transmission on {adapter} failed. {detail}"
+    },
+    "sync_failed": {
+      "message": "The bulb requested a second counter correction. Resynchronise the bulb and try again."
     }
   }
 }

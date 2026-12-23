@@ -33,7 +33,7 @@ def _validate(data: dict) -> str | None:
         counter_raw = str(data.get(CONF_COUNTER, DEFAULT_COUNTER)).strip() or "0"
         if not 0 <= int(counter_raw, 0) <= 0xFFFFFF:
             return "invalid_counter"
-        if int(data[CONF_ADAPTER]) < 0:
+        if not 0 <= int(data[CONF_ADAPTER]) < 65535:
             return "invalid_adapter"
     except (UnicodeEncodeError, ValueError):
         return "invalid_input"
