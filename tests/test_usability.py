@@ -91,6 +91,16 @@ class SettingsTests(BulbTests):
                 reverse_temperature=False,
                 slider_window_ms=75,
                 advertising_ms=500,
+                auto_adapter=True,
+                power_return="assume_on",
+                reapply_settings=False,
+                night_limit=15,
+                night_kelvin=2200,
+                transition_seconds=0,
+                favourite_1=dict(mode="white", brightness=40, kelvin=2700, rgb=[255, 140, 30]),
+                favourite_2=dict(mode="white", brightness=100, kelvin=5000, rgb=[80, 180, 255]),
+                favourite_3=dict(mode="colour", brightness=65, kelvin=3000, rgb=[255, 90, 20]),
+                favourite_4=dict(mode="colour", brightness=50, kelvin=4000, rgb=[35, 80, 255]),
             ),
         )
         result = await flow.async_step_init(
@@ -141,7 +151,13 @@ class SettingsTests(BulbTests):
         for lang in ("en", "it"):
             data = json.loads((root / "translations" / f"{lang}.json").read_text())
             step = data["options"]["step"]["init"]
-            self.assertEqual(set(step["data"]), set(form["data_schema"].schema))
+            self.assertEqual(
+                set(step["data"]) | set(step["sections"]), set(form["data_schema"].schema)
+            )
+            for name, part in step["sections"].items():
+                self.assertEqual(
+                    set(part["data"]), set(form["data_schema"].schema[name].schema.schema)
+                )
             self.assertEqual(set(step["data_description"]), set(step["data"]))
             self.assertIn("cancel_countdown", data["entity"]["button"])
             self.assertIn("timer_remaining", data["entity"]["sensor"])

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import logging
 import os
 import socket
@@ -11,7 +12,7 @@ import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 DELTA = 0x9E3779B9
 MASK32 = 0xFFFFFFFF
@@ -408,6 +409,8 @@ class AdapterInfo:
     slots: int | None = None
     free_slots: int | None = None
     interval_control: bool | None = None
+    selected: int | None = None
+    identity: str | None = field(default=None, repr=False)
 
 
 def error_reason(error: Exception) -> str:
@@ -431,18 +434,49 @@ def error_reason(error: Exception) -> str:
     return "send_failed"
 
 
-def probe_adapter(adapter: int) -> AdapterInfo:
+def _controller_id(info: bytes) -> str | None:
+    """Keep a local fingerprint of the controller address out of diagnostics."""
+    if len(info) < 17:
+        raise RuntimeError("Invalid BlueZ controller information")
+    address = info[:6]
+    return hashlib.sha256(address).hexdigest() if any(address) else None
+
+
+def _select_controller(
+    sock: socket.socket,
+    indexes: tuple[int, ...],
+    preferred: int,
+    automatic: bool,
+    identity: str | None,
+) -> tuple[int, bytes] | None:
+    """Follow a known local controller. Never guess between multiple alternatives."""
+    if automatic and identity:
+        for index in sorted(indexes, key=lambda n: n != preferred):
+            info = _management_command(sock, index, MGMT_OP_READ_INFO, b"")
+            if _controller_id(info) == identity:
+                return index, info
+        return None
+    if preferred not in indexes:
+        if not automatic or len(indexes) != 1:
+            return None
+        preferred = indexes[0]
+    return preferred, _management_command(sock, preferred, MGMT_OP_READ_INFO, b"")
+
+
+def probe_adapter(
+    adapter: int, automatic: bool = False, identity: str | None = None
+) -> AdapterInfo:
     """Check readiness using read-only management operations. Never advertise."""
     indexes = None
     powered = low_energy = None
     try:
         with _management_socket() as sock:
             indexes = _adapter_indexes(sock)
-            if adapter not in indexes:
+            selected = _select_controller(sock, indexes, adapter, automatic, identity)
+            if selected is None:
                 return AdapterInfo("adapter_missing", indexes)
-            info = _management_command(sock, adapter, MGMT_OP_READ_INFO, b"")
-            if len(info) < 17:
-                raise RuntimeError("Invalid BlueZ controller information")
+            adapter, info = selected
+            controller = _controller_id(info)
             supported, current = struct.unpack_from("<II", info, 9)
             powered = bool(current & MGMT_SETTING_POWERED)
             low_energy = bool(current & MGMT_SETTING_LE)
@@ -476,17 +510,25 @@ def probe_adapter(adapter: int) -> AdapterInfo:
                 capacity,
                 len(free),
                 bool(flags & MGMT_ADV_PARAM_INTERVALS),
+                adapter if automatic else None,
+                controller if automatic else None,
             )
     except (OSError, RuntimeError) as error:
         return AdapterInfo(error_reason(error), indexes, powered, low_energy)
 
 
-def transmit(adapter: int, advertising_data: bytes, seconds: float) -> bool:
+def transmit(
+    adapter: int, advertising_data: bytes, seconds: float, identity: str | None = None
+) -> bool:
     """Advertise one legacy P1 frame and report whether cleanup succeeded."""
     if not 0 <= adapter < HCI_DEV_NONE or len(advertising_data) != 31 or not 0 < seconds <= 2:
         raise ValueError("Invalid Bluetooth adapter, frame or duration")
 
     with _management_socket() as sock:
+        if identity is not None:
+            info = _management_command(sock, adapter, MGMT_OP_READ_INFO, b"")
+            if _controller_id(info) != identity:
+                raise ManagementError(MGMT_OP_READ_INFO, 0x11)
         flags, _, free = _advertising_slots(sock, adapter)
         if not free:
             raise ManagementError(MGMT_OP_READ_ADV_FEATURES, 0x0A)

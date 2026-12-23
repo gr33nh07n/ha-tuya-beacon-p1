@@ -23,6 +23,7 @@ POWER_SOURCES = [
     "timer",
     "shared_switch",
     "previous",
+    "reapplied",
 ]
 COMMANDS = [
     "turn_on",
@@ -32,6 +33,9 @@ COMMANDS = [
     "temperature",
     "set_timer",
     "cancel_timer",
+    "reapply",
+    "night_mode",
+    "favourite",
     "recovery",
 ]
 
@@ -41,9 +45,10 @@ class Activity:
 
     def __init__(self, mains: MainsMonitor) -> None:
         self._mains = mains
-        self.is_on = False
+        self.is_on: bool | None = False
         self.source = "initial"
-        self.before_loss: bool | None = None
+        self.before_loss: bool | str | None = None
+        self.night_mode = False
         self.mode_uncertain = False
         self.command: str | None = None
         self.duration: float | None = None
@@ -59,7 +64,7 @@ class Activity:
             listener(topic)
 
     @callback
-    def set_power(self, on: bool, source: str) -> None:
+    def set_power(self, on: bool | None, source: str) -> None:
         """A newer command, correction or power report wins over delayed recovery."""
         if source != "restored":
             self._mains.override(source)
@@ -69,16 +74,18 @@ class Activity:
         self._notify("power")
 
     @callback
-    def mains_changed(self, event: PowerEvent | None) -> None:
-        """Passive evidence never transmits or copies the other light's output."""
+    def mains_changed(self, event: PowerEvent | None, behaviour: str = "assume_on") -> None:
+        """Apply a policy only to a detected restart, never a reception gap."""
         if event == "lost":
-            self.before_loss = self.is_on
+            self.before_loss = "unknown" if self.is_on is None else self.is_on
             self.is_on = False
-        elif event == "resume" and self.before_loss is not None:
-            self.is_on = self.before_loss
-            self.before_loss = None
-        elif event == "restart":
-            self.is_on = True
+        elif event == "restart" or (event == "resume" and self.before_loss is not None):
+            # A short cut can restart the bulb without first triggering a loss.
+            prior = self.is_on if self.before_loss is None else self.before_loss
+            if event == "resume" or behaviour == "previous":
+                self.is_on = prior if isinstance(prior, bool) else None
+            else:
+                self.is_on = {"assume_on": True, "assume_off": False}.get(behaviour)
             self.before_loss = None
         else:
             return
@@ -103,12 +110,15 @@ class Activity:
                 "duration": self.duration,
                 "time": self.sent_at.isoformat(),
             }
+        if self.night_mode:
+            data["night_mode"] = True
         if self.mode_uncertain:
             data["refresh_mode"] = True
         return data
 
     def restore(self, data: dict) -> None:
         """Recover history without assuming an LED state or issuing commands."""
+        self.night_mode = data.get("night_mode") is True
         self.mode_uncertain = data.get("refresh_mode") is True
         record = data.get("last_command")
         if not isinstance(record, dict) or record.get("action") not in COMMANDS:

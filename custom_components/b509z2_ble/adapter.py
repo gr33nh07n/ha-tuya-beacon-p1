@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 
 from homeassistant.core import HomeAssistant, callback
@@ -34,11 +35,12 @@ _NEEDS_SUCCESSFUL_SEND = {"permission_denied", "send_failed", "cleanup_failed"}
 class AdapterMonitor:
     """Serialise radio operations and report one issue per adapter."""
 
-    def __init__(self, hass: HomeAssistant, index: int) -> None:
+    def __init__(self, hass: HomeAssistant, index: int, automatic: bool = True) -> None:
         self.hass = hass
-        self.index = index
-        self.name = f"hci{index}"
-        self.lock = asyncio.Lock()
+        self.preferred = self.index = index
+        self.automatic = automatic
+        self.identity: str | None = None
+        self._locks = hass.data.setdefault(f"{DOMAIN}_radio_locks", {})
         self.info: AdapterInfo | None = None
         self.last_check: datetime | None = None
         self.last_success: datetime | None = None
@@ -50,6 +52,37 @@ class AdapterMonitor:
         self._users: set[str] = set()
         self._listeners: set[Callable[[], None]] = set()
         self._cancel: Callable[[], None] | None = None
+
+    @property
+    def name(self) -> str:
+        return f"hci{self.index}"
+
+    @property
+    def lock(self) -> asyncio.Lock:
+        return self._locks.setdefault(self.index, asyncio.Lock())
+
+    @asynccontextmanager
+    async def radio(self) -> AsyncIterator[None]:
+        """A probe may change our index while waiting. Lock the actual radio."""
+        while True:
+            lock = self.lock
+            async with lock:
+                if lock is self.lock:
+                    yield
+                    return
+
+    def restore_binding(self, saved: object) -> None:
+        """A manual index change deliberately forgets the previous binding."""
+        if not self.automatic or self._users or not isinstance(saved, dict):
+            return
+        fingerprint = saved.get("identity")
+        if (
+            saved.get("preferred") == self.preferred
+            and isinstance(fingerprint, str)
+            and len(fingerprint) == 64
+            and all(c in "0123456789abcdef" for c in fingerprint)
+        ):
+            self.identity = fingerprint
 
     async def async_attach(self, entry_id: str) -> None:
         """Check once at setup and share the timer between bulbs."""
@@ -68,7 +101,7 @@ class AdapterMonitor:
             self._cancel()
             self._cancel = None
         self._update_issue(None)
-        self.hass.data[f"{DOMAIN}_adapters"].pop(self.index, None)
+        self.hass.data[f"{DOMAIN}_adapters"].pop((self.preferred, self.automatic), None)
 
     @callback
     def subscribe(self, listener: Callable[[], None]) -> Callable[[], None]:
@@ -81,11 +114,16 @@ class AdapterMonitor:
         if self.lock.locked() or not self._users:
             return
         async with self.lock:
-            info = await self.hass.async_add_executor_job(probe_adapter, self.index)
+            info = await self.hass.async_add_executor_job(
+                probe_adapter, self.preferred, self.automatic, self.identity
+            )
             if not self._users:
                 return
             previous_status = self.status
             previous = self.info
+            if self.automatic and info.selected is not None:
+                self.index = info.selected
+                self.identity = info.identity
             self.info = info
             self.last_check = dt_util.utcnow()
             self.status = (self._write_fault or "ready") if info.status == "ready" else info.status
@@ -114,7 +152,9 @@ class AdapterMonitor:
     def _update_issue(self, reason: str | None) -> None:
         if reason == self._issue:
             return
-        issue_id = f"transmitter_{self.name}"
+        issue_id = f"transmitter_hci{self.preferred}"
+        if not self.automatic:
+            issue_id += "_fixed"
         if reason:
             ir.async_create_issue(
                 self.hass,
@@ -143,6 +183,8 @@ class AdapterMonitor:
             "detected_adapters": (
                 [f"hci{i}" for i in info.indexes] if info.indexes is not None else None
             ),
+            "preferred_adapter": f"hci{self.preferred}",
+            "automatic_detection": self.automatic,
             "powered": info.powered,
             "low_energy": info.low_energy,
             "advertising_slots": info.slots,

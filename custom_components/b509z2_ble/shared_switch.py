@@ -239,7 +239,7 @@ class MainsMonitor:
         self._lost = False
         self._last = (now, sequence) if available else None
 
-    def save(self, before_loss: bool | None) -> dict:
+    def save(self, before_loss: bool | str | None) -> dict:
         """Store bounded evidence locally. A monotonic clock cannot survive reboot."""
         if not self._sibling:
             return {}
@@ -265,7 +265,7 @@ class MainsMonitor:
             data["before_loss"] = before_loss
         return {"mains": data}
 
-    def restore(self, data: object) -> bool | None:
+    def restore(self, data: object) -> bool | str | None:
         """History is durable. Require fresh evidence before applying any inference."""
         if not self._sibling or not isinstance(data, dict) or data.get("sibling") != self._sibling:
             return None
@@ -306,4 +306,6 @@ class MainsMonitor:
                 self._pending = (tick - age, pending)
                 self._startup = True
         before = data.get("before_loss")
-        return before if (self._pending or self._lost) and isinstance(before, bool) else None
+        if (self._pending or self._lost) and (isinstance(before, bool) or before == "unknown"):
+            return before
+        return None

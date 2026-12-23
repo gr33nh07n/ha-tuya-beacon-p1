@@ -22,8 +22,35 @@ async def async_setup_entry(
             CancelCountdownButton(device),
             MarkPowerButton(device, True),
             MarkPowerButton(device, False),
+            *(FavouriteButton(device, i) for i in range(len(device.settings.favourites))),
         ]
     )
+
+
+class FavouriteButton(ButtonEntity):
+    """Recall one configurable preset on this bulb."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "favourite"
+    _attr_icon = "mdi:star"
+
+    def __init__(self, device: B509Z2Device, index: int) -> None:
+        self._device = device
+        self._index = index
+        self._attr_unique_id = f"{device.entry.entry_id}_favourite_{index + 1}"
+        self._attr_translation_placeholders = {"number": str(index + 1)}
+        self._attr_device_info = device.device_info
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        preset = self._device.settings.favourites[self._index]
+        target = preset.target()
+        if "color_temp_kelvin" in target:
+            target["color_temp_kelvin"] = self._device.settings.clamp(preset.kelvin)
+        return target
+
+    async def async_press(self) -> None:
+        await self._device.light.async_favourite(self._index)
 
 
 class MarkPowerButton(ButtonEntity):

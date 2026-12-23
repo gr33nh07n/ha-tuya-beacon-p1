@@ -4,6 +4,124 @@ Local, cloud-free Home Assistant custom integration for **Tuya Beacon P1** smart
 
 Unlike standard Tuya BLE devices (supported by `ha_tuya_ble`), Tuya Beacon P1 bulbs do **not** use GATT connections. They communicate via encrypted, connectionless BLE advertisements (XXTEA + CRC-8).
 
+## Advanced controls in 0.9.4
+
+Open **Settings → Devices & services → Tuya Beacon P1 (B509Z2)**. Select
+**Configure** on a bulb to change its settings. The bulb’s device page has a
+**Night mode** switch and four **Favourite** buttons. Existing light entities,
+groups and credentials carry over when you upgrade.
+
+### When the wall switch comes back on
+
+Select **Light on the same wall switch** first. **Power restoration behaviour**
+controls what Home Assistant shows after a detected bulb restart. The bulb’s
+firmware determines what the LEDs do when power returns.
+
+| Setting | Displayed state after a detected restart |
+|---|---|
+| Assume on (default) | On |
+| Assume off | Off |
+| Previous state | The last estimated state before the cut, including unknown |
+| Unknown | Unknown until a command, report or manual correction establishes a state |
+
+**Reapply brightness and colour after a power cut** is off by default.
+When enabled, it sends the last known brightness and colour or white
+temperature once if the estimated state is on. It needs fresh Bluetooth
+reception and an available sibling. An off or unknown estimate skips the
+restore. The integration leaves the power switch and timer alone.
+
+A new command, another power cut or loss of the evidence stops the restore.
+A normal reconnection without a detected restart sends nothing. **Light state
+source** and **Last command sent** show a completed restore.
+
+### Night mode
+
+Switch **Night mode** on to limit brightness and use warm white. The defaults
+are **15%** and **2200 K**. Change both in **Configure**. If the light is
+already on, the switch applies the limit immediately. A dimmer setting stays
+dim. If the light is off or unknown, the switch waits for your next request.
+
+Night mode also applies to favourites, recovery and automatic restoration.
+Switching it off removes the limit and leaves the light as it is. Home
+Assistant remembers the switch across restarts. Night mode controls commands
+from this integration. Other controllers and the bulb’s own start-up behaviour
+can still change the light.
+
+### Favourites
+
+1. In **Configure**, expand a favourite.
+2. Choose **White** and set a temperature, or choose **Colour** and use the colour picker.
+3. Set the brightness and save.
+4. On the device page, press the corresponding **Favourite** button.
+
+Each button uses a separate brightness setting. The colour picker sets hue
+and saturation. The white temperature stays within your calibrated range.
+You can rename a button in its entity settings.
+
+| Initial preset | Setting | Brightness |
+|---|---|---|
+| Favourite 1 | Warm white, 2700 K | 40% |
+| Favourite 2 | Daylight, 5000 K | 100% |
+| Favourite 3 | Orange | 65% |
+| Favourite 4 | Blue | 50% |
+
+### Transitions
+
+Set **Default transition** to 0–300 seconds. The default is **0** for
+immediate changes. The standard Home Assistant `transition` field overrides
+this setting, including an explicit zero. Favourites use the default.
+
+For example, this action fades a light to 40% and warm white in about six
+seconds. Replace the example entity ID with your bulb.
+
+```yaml
+action: light.turn_on
+target:
+  entity_id: light.example
+data:
+  brightness_pct: 40
+  color_temp_kelvin: 2700
+  transition: 6
+```
+
+Home Assistant sends up to 32 steps. Short transitions may fit only one.
+Brightness and white temperature use separate frames. Colour uses the shorter
+path around the colour wheel. The radio is free between bursts. Retries,
+mode changes and a busy radio can extend a fade. A new command interrupts
+the previous fade. Fading to off retains the original brightness for next time.
+
+### Replace the Beacon key
+
+1. Keep the bulb powered and within Bluetooth range.
+2. Open the bulb’s integration entry menu and select **Reconfigure**.
+3. Enter the new 16-character Beacon key in the masked field.
+
+Home Assistant listens for up to 75 seconds. Two fresh replies from the same
+bulb must validate with different counters. Verification sends no command.
+If the check fails or you cancel, the saved key stays unchanged. A successful
+change reloads only this bulb and retains its identity, options and counter.
+The bulb must already use the new key. This operation updates Home Assistant’s
+copy and does not pair the bulb.
+
+### Automatic adapter detection
+
+Automatic detection is on by default. Home Assistant remembers a local
+fingerprint of the Bluetooth controller address. If Linux moves that
+controller from `hci0` to `hci1`, the integration follows it. The
+**Bluetooth adapter** sensor shows the active index. Its attributes show
+the preferred index and whether automatic detection is enabled.
+
+On first use, the preferred index wins. If that index is missing, a single
+available local controller can be selected. With several alternatives and
+no match, check **Transmitter health** and choose the intended index.
+A missing controller can trigger one immediate retry before the advertising
+data has been sent. The integration never repeats an uncertain write on a
+different controller.
+
+To use a fixed index or replace a physical controller, turn off **Automatic
+adapter detection**, choose the local index and save. Once the new controller
+is ready, you can enable automatic detection again.
+
 ## Reliability and device information in 0.9.3
 
 ### Correct the display or recover the bulb
@@ -29,7 +147,7 @@ an active countdown intact.
 
 After a restart or manual recovery, the next brightness, colour or temperature
 adjustment sends the requested settings before selecting the correct mode.
-The integration sends nothing automatically when mains power returns.
+By default the integration sends nothing when mains power returns.
 
 ### Read the device page
 
@@ -37,7 +155,7 @@ The integration sends nothing automatically when mains power returns.
 |---|---|
 | Light state source | The last reason for the displayed on or off state. This includes a command, correction, timer, restart estimate, bulb report or saved state. |
 | Last command sent | The last complete action successfully transmitted for this bulb. The `completed_at` attribute records when the action finished. |
-| Last command duration | Seconds from the start of that action through its last reply wait. Includes all frames and retries. Excludes queue and slider merge time. |
+| Last command duration | Seconds from the start of that action through its last reply wait. Includes transition delays, all frames and retries. Excludes queue and slider merge time. |
 | Sibling status | Whether the selected light is available. Its own on or off state does not affect this value. |
 | Last power interruption | Estimated start of the last interruption detected from a restart heartbeat. |
 | Last interruption duration | Estimated seconds without power. The attributes show the full heartbeat gap and the first returning heartbeat time. |
@@ -81,8 +199,8 @@ look like a power cut. **Never use this estimate to check electrical isolation.*
 
 ### Configure the shared switch
 
-Use this option only if both bulbs share a mechanical wall switch and the
-Beacon bulb lights up when mains power returns.
+Use this option only if both bulbs share a mechanical wall switch.
+Choose the power restoration behaviour that matches your bulb.
 
 1. Open **Settings → Devices & services → Tuya Beacon P1 (B509Z2)**.
 2. Select **Configure** on the Beacon bulb.
@@ -107,8 +225,8 @@ power state. `shared_switch` means an inferred cut or restart. `previous`
 means reception resumed without a restart. A command, bulb report or timer
 expiry takes priority over a pending recovery.
 
-The integration never sends a command in response to the shared switch.
-It keeps each bulb's power controls, brightness and colour independent.
+The shared switch sends no commands unless you enable automatic restoration.
+The two bulbs keep independent power controls, brightness and colour.
 The estimate cannot confirm the actual light output or detect every restart.
 It requires a fresh heartbeat before it applies any saved switch evidence.
 
@@ -130,8 +248,8 @@ a change reloads that entry. You do not need to enter the Beacon key again.
 
 ### Restoring the light
 
-Restoration changes the display in Home Assistant. It sends no Bluetooth
-commands. Home Assistant also remembers the last brightness and both colour
+**Restore last known light state** updates the display when Home Assistant
+starts. This setting sends no Bluetooth commands. Home Assistant also remembers the last brightness and both colour
 settings while the light is off. If you upgrade from a version that did not
 save the light state, the first startup may show the light as off. Use the
 light control once to establish the desired state.
@@ -170,8 +288,8 @@ an undetected mains power cut or another controller can change the outcome.
 
 ### Moving the sliders
 
-When brightness, colour or white temperature changes overlap, the integration
-combines them before the next transmission. The latest brightness and the
+With transitions off, the integration combines overlapping brightness, colour
+and white temperature changes before the next transmission. The latest brightness and the
 last requested colour mode take priority. Changes that arrive while a
 transmission is in progress can share the next one. Power, timer and recovery
 actions keep their place in the queue. You can still repeat a command after
@@ -195,7 +313,7 @@ Open the bulb in **Settings → Devices & services**. The **Diagnostic** section
 
 | Sensor | What it tells you |
 |---|---|
-| Bluetooth adapter | The configured local controller, such as `hci0`. Its attributes list detected adapters, power, Bluetooth LE, free and total advertising slots, and interval support. |
+| Bluetooth adapter | The active local controller, such as `hci0`. Its attributes list detected adapters, power, Bluetooth LE, free and total advertising slots, and interval support. |
 | Signal strength (RSSI) | The strength of the latest verified bulb packet in dBm. A value of −60 dBm is stronger than −80 dBm. The `receiver` attribute shows which scanner supplied the reading when available. |
 | Last seen | When Home Assistant received the last verified packet. The sensor can restore its timestamp across restarts. |
 | Transmitter health | Local controller readiness and transmission errors. Attributes show the last successful transmission, last failure and last error since setup. |
@@ -218,7 +336,7 @@ or entry reload. A proxy needs to report a reception time to appear.
 
 Home Assistant sends commands through the **local Linux Bluetooth adapter**.
 For a virtual machine, pass the adapter through to the guest. The setup form
-lists local adapter indexes. Existing entries keep their selected adapter.
+lists local adapter indexes. Existing entries keep their preferred index.
 
 An ESPHome Bluetooth proxy can hear packets from the bulb. Its standard proxy
 API cannot send the custom P1 advertisements. Home Assistant chooses which
@@ -272,6 +390,7 @@ Tests use simulated radio traffic.
 
 ## Features
 
+- **Advanced controls** include a power restoration policy, optional setting restoration, night mode, transitions, four favourites, key replacement and automatic adapter detection.
 - **Full RGB + CCT light (`COLOR_TEMP` + `HS`)**: power, white brightness (`10–1000`), white colour temperature (`2000–6500 K`), and HSV colour (`DP 11` + `work_mode` `DP 2`).
 - **Switch-off timer** with clock synchronisation, a remaining time sensor and a cancel button.
 - **Connectivity sensor (`binary_sensor`)**: tracks the bulb's periodic encrypted `0xD007` heartbeat (~15–25 s interval, 90 s timeout) to show whether Home Assistant is receiving verified packets.

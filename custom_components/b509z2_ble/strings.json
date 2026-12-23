@@ -10,6 +10,13 @@
           "adapter": "Local Bluetooth adapter index (0 for hci0)",
           "next_counter": "Initial counter"
         }
+      },
+      "reconfigure": {
+        "title": "Replace Beacon key",
+        "description": "Keep the bulb powered and in Bluetooth range. Home Assistant checks two fresh replies before saving the new key. The current key stays in use if verification fails.",
+        "data": {
+          "beacon_key": "New Beacon key"
+        }
       }
     },
     "error": {
@@ -20,7 +27,12 @@
       "invalid_input": "Check the values and try again."
     },
     "abort": {
-      "already_configured": "This Tuya Beacon P1 bulb is already configured."
+      "already_configured": "This Tuya Beacon P1 bulb is already configured.",
+      "key_unverified": "Home Assistant could not verify the key. Check the Beacon key, bulb power and Bluetooth reception. The saved key has not changed.",
+      "missing_mac": "Wait for the first verified packet from this bulb before replacing the Beacon key."
+    },
+    "progress": {
+      "verify_key": "Listening for two different replies from this bulb. This can take up to 75 seconds."
     }
   },
   "entity": {
@@ -41,6 +53,9 @@
       },
       "mark_off": {
         "name": "Mark as off"
+      },
+      "favourite": {
+        "name": "Favourite {number}"
       }
     },
     "number": {
@@ -97,7 +112,8 @@
           "bulb": "Bulb report",
           "timer": "Switch-off timer",
           "shared_switch": "Shared wall switch",
-          "previous": "Previous state after reconnection"
+          "previous": "Previous state after reconnection",
+          "reapplied": "Settings reapplied after power cut"
         }
       },
       "last_interruption": {
@@ -131,7 +147,10 @@
           "temperature": "Set white temperature",
           "set_timer": "Set switch-off timer",
           "cancel_timer": "Cancel switch-off timer",
-          "recovery": "Resynchronise and turn on"
+          "recovery": "Resynchronise and turn on",
+          "reapply": "Reapply settings after power cut",
+          "night_mode": "Apply night mode",
+          "favourite": "Apply favourite"
         }
       },
       "command_duration": {
@@ -146,6 +165,11 @@
           "available": "Available",
           "unavailable": "Unavailable"
         }
+      }
+    },
+    "switch": {
+      "night_mode": {
+        "name": "Night mode"
       }
     }
   },
@@ -176,6 +200,9 @@
     },
     "no_mains": {
       "message": "The bulb appears to have no mains power. Check the wall switch and wait for a fresh Bluetooth signal before trying again."
+    },
+    "light_disabled": {
+      "message": "Enable the light entity to use this control."
     }
   },
   "issues": {
@@ -233,27 +260,99 @@
           "reverse_temperature": "Reverse white temperature control",
           "slider_window_ms": "Combine slider changes within",
           "advertising_ms": "Bluetooth transmission duration",
-          "sibling_light": "Light on the same wall switch"
+          "sibling_light": "Light on the same wall switch",
+          "auto_adapter": "Automatic adapter detection",
+          "power_return": "Power restoration behaviour",
+          "reapply_settings": "Reapply brightness and colour after a power cut",
+          "night_limit": "Night mode maximum brightness",
+          "night_kelvin": "Night mode white temperature",
+          "transition_seconds": "Default transition"
         },
         "data_description": {
-          "adapter": "Use 0 for hci0. Bluetooth proxies only receive these commands.",
+          "adapter": "Preferred local controller. Use 0 for hci0. Bluetooth proxies can only receive Beacon packets.",
           "restore_state": "Restore power, brightness and colour in Home Assistant. This sends no commands at startup.",
           "warm_kelvin": "Enter the measured temperature at the warm end. The default is 2000 K.",
           "cool_kelvin": "Enter the measured temperature at the cool end. The default is 6500 K.",
           "reverse_temperature": "Enable only if the bulb gets cooler when you select a warmer white.",
           "slider_window_ms": "Start with 75 ms. Set 0 to send every change separately.",
           "advertising_ms": "Start with 500 ms. Shorter bursts can reduce latency but may miss commands at long range.",
-          "sibling_light": "Optional. Choose a bulb that becomes unavailable when the switch cuts power. Use this only if the Beacon bulb lights up when power returns. The two lights keep separate controls."
+          "sibling_light": "Optional. Choose a separate light on the same switch that reports its own availability.",
+          "auto_adapter": "Follow the same controller if Linux changes its index. Turn this off to use a fixed index.",
+          "power_return": "Set the displayed state after a detected bulb restart. This needs a light on the same wall switch. It does not change the bulb firmware.",
+          "reapply_settings": "Send the previous settings only if the estimated state is on. Night mode takes priority. This never restores a timer.",
+          "night_limit": "Use the Night mode switch on the device page to enable this limit.",
+          "night_kelvin": "Night mode uses white for all requests, including favourites. The calibrated range applies.",
+          "transition_seconds": "Set 0 for immediate changes. An explicit transition overrides this value. Short fades can use a single step."
+        },
+        "sections": {
+          "favourite_1": {
+            "name": "Favourite 1",
+            "description": "Choose White for a temperature or Colour for the colour picker. Brightness applies to both.",
+            "data": {
+              "mode": "Mode",
+              "brightness": "Brightness",
+              "kelvin": "White temperature",
+              "rgb": "Colour"
+            }
+          },
+          "favourite_2": {
+            "name": "Favourite 2",
+            "description": "Choose White for a temperature or Colour for the colour picker. Brightness applies to both.",
+            "data": {
+              "mode": "Mode",
+              "brightness": "Brightness",
+              "kelvin": "White temperature",
+              "rgb": "Colour"
+            }
+          },
+          "favourite_3": {
+            "name": "Favourite 3",
+            "description": "Choose White for a temperature or Colour for the colour picker. Brightness applies to both.",
+            "data": {
+              "mode": "Mode",
+              "brightness": "Brightness",
+              "kelvin": "White temperature",
+              "rgb": "Colour"
+            }
+          },
+          "favourite_4": {
+            "name": "Favourite 4",
+            "description": "Choose White for a temperature or Colour for the colour picker. Brightness applies to both.",
+            "data": {
+              "mode": "Mode",
+              "brightness": "Brightness",
+              "kelvin": "White temperature",
+              "rgb": "Colour"
+            }
+          }
         }
       }
     },
     "error": {
       "invalid_range": "The coolest white must have a higher Kelvin value than the warmest white.",
       "whole_number": "Enter a whole number.",
-      "invalid_sibling": "Choose an enabled, registered light that reports its own availability. Groups, templates and Beacon bulbs are unsuitable."
+      "invalid_sibling": "Choose an enabled, registered light that reports its own availability. Groups, templates and Beacon bulbs are unsuitable.",
+      "need_sibling": "Select a light on the same wall switch before enabling automatic restoration.",
+      "black_colour": "Choose a colour other than black for each colour favourite. Use brightness to dim it."
     },
     "abort": {
       "entry_missing": "This bulb is no longer configured."
+    }
+  },
+  "selector": {
+    "power_return": {
+      "options": {
+        "assume_on": "Assume on",
+        "assume_off": "Assume off",
+        "previous": "Previous state",
+        "unknown": "Unknown"
+      }
+    },
+    "favourite_mode": {
+      "options": {
+        "white": "White",
+        "colour": "Colour"
+      }
     }
   }
 }

@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
@@ -35,8 +36,12 @@ from .const import (
 )
 from .countdown import MAX_COUNTDOWN, Countdown
 from .protocol import (
+    MGMT_OP_ADD_EXT_ADV_PARAMS,
+    MGMT_OP_READ_ADV_FEATURES,
+    MGMT_OP_READ_INFO,
     TUYA_BEACON_P1_CMD_REPLY_GROUP,
     TUYA_BEACON_P1_COMPANY_ID,
+    ManagementError,
     adv_name_from_mac,
     build_advertising_data,
     crc8,
@@ -62,7 +67,15 @@ try:
 except ImportError:  # pragma: no cover - optional fallback if bluetooth component unavailable
     bluetooth = None  # type: ignore[assignment]
 
-PLATFORMS = ["binary_sensor", "button", "light", "number", "sensor"]
+if TYPE_CHECKING:
+    from .light import B509Z2Light
+
+
+class EffectInterrupted(Exception):
+    """A newer action superseded the unfinished transition or restore."""
+
+
+PLATFORMS = ["binary_sensor", "button", "light", "number", "sensor", "switch"]
 _DUPLICATE_REPLY_WINDOW_SECONDS = 3.0
 _LOGGER = logging.getLogger(__name__)
 
@@ -89,7 +102,6 @@ class B509Z2Device:
 
     def __post_init__(self) -> None:
         self.settings = Settings.from_entry(self.entry)
-        self._adapter = self.settings.adapter
         self.mains = MainsMonitor(self.hass, self.settings.sibling)
         self.activity = Activity(self.mains)
         self.mains.subscribe(self._mains_changed)
@@ -98,8 +110,12 @@ class B509Z2Device:
         self.timer.subscribe(self._timer_expired)
         self._control_sequence = 0
         self._lock = asyncio.Lock()
+        self._light: B509Z2Light | None = None
+        self._effect: asyncio.Event | None = None
+        self._running_effect: asyncio.Event | None = None
         adapters = self.hass.data.setdefault(f"{DOMAIN}_adapters", {})
-        self.adapter = adapters.setdefault(self._adapter, AdapterMonitor(self.hass, self._adapter))
+        selection = self.settings.adapter, self.settings.auto_adapter
+        self.adapter = adapters.setdefault(selection, AdapterMonitor(self.hass, *selection))
         self._key = self.entry.data[CONF_KEY]
         self._mac_bytes: bytes | None = None
         self._adv_name: str | None = None
@@ -279,6 +295,7 @@ class B509Z2Device:
     def stop_listening(self) -> None:
         """Unregister passive BLE scan callbacks."""
         self._unloaded = True
+        self.cancel_effect()
         self.timer.stop()
         self.mains.stop()
         if self._cancel_expiry is not None:
@@ -484,18 +501,26 @@ class B509Z2Device:
 
     @callback
     def _mains_changed(self, event: PowerEvent | None) -> None:
+        if event in ("cycle", "lost"):
+            self.cancel_effect()
         if event == "cycle":
             self.timer.interrupt()
             self.activity.mode_uncertain = True
-        self.activity.mains_changed(event)
+        self.activity.mains_changed(event, self.settings.power_return)
         if self.settings.sibling:
             self.store.async_delay_save(self._storage_data, 1)
 
     @callback
     def _timer_expired(self, expired: bool) -> None:
         if expired:
+            self.cancel_effect()
             self.activity.set_power(False, "timer")
             self.store.async_delay_save(self._storage_data, 1)
+
+    @callback
+    def save_settings(self) -> None:
+        """Save local preferences even when the action needed no radio traffic."""
+        self.store.async_delay_save(self._storage_data, 1)
 
     @callback
     def _storage_data(self) -> dict:
@@ -504,6 +529,11 @@ class B509Z2Device:
             **self.activity.save(),
             **self.mains.save(self.activity.before_loss),
         }
+        if self.adapter.automatic and self.adapter.identity:
+            data["adapter_binding"] = {
+                "preferred": self.adapter.preferred,
+                "identity": self.adapter.identity,
+            }
         if self.timer.interrupted:
             data["timer_interrupted"] = True
         if self.timer.end is not None:
@@ -544,9 +574,11 @@ class B509Z2Device:
             prefix,
             counter,
             seconds,
-            self._adapter,
+            self.adapter.index,
         )
-        job = self.hass.async_add_executor_job(transmit, self._adapter, advertising_data, seconds)
+        job = self.hass.async_add_executor_job(
+            transmit, self.adapter.index, advertising_data, seconds, self.adapter.identity
+        )
         try:
             try:
                 released = await asyncio.shield(job)
@@ -572,13 +604,51 @@ class B509Z2Device:
         return self._reply_seq != before_seq
 
     @property
+    def light(self) -> B509Z2Light:
+        """Presets and night mode use the same command path as the light entity."""
+        if self._light is None:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="light_disabled")
+        return self._light
+
+    @callback
+    def register_light(self, light: B509Z2Light) -> Callable[[], None]:
+        self._light = light
+
+        @callback
+        def remove() -> None:
+            self.cancel_effect()
+            self._light = None
+
+        return remove
+
+    @callback
+    def cancel_effect(self) -> None:
+        """Wake a fade or invalidate an outstanding automatic restore."""
+        if self._effect is not None:
+            self._effect.set()
+            self._effect = None
+
+    def new_effect(self) -> asyncio.Event:
+        self.cancel_effect()
+        self._effect = asyncio.Event()
+        return self._effect
+
+    def _check_effect(self) -> None:
+        if self._running_effect is not None and self._running_effect.is_set():
+            raise EffectInterrupted
+
+    @property
     def control_sequence(self) -> int:
         """A power, timer or recovery command separates adjacent slider changes."""
         return self._control_sequence
 
     @asynccontextmanager
-    async def operation(self, *, adjusting: bool = False) -> AsyncIterator[None]:
+    async def operation(
+        self, *, adjusting: bool = False, effect: asyncio.Event | None = None
+    ) -> AsyncIterator[None]:
         """Keep a complete user action together, including its state update."""
+        if effect is None:
+            self.cancel_effect()
         if not adjusting:
             self._control_sequence += 1
         async with self._lock:
@@ -586,8 +656,12 @@ class B509Z2Device:
                 raise HomeAssistantError("This bulb has been unloaded")
             before = self._reply_seq
             start = self.counter
+            self._running_effect = effect
             try:
                 yield
+            except EffectInterrupted:
+                # Keep the last completed step. Never count a partial action as a success.
+                pass
             except (OSError, RuntimeError, ValueError) as error:
                 reason = error_reason(error)
                 values = {"adapter": self.adapter.name}
@@ -599,6 +673,9 @@ class B509Z2Device:
                     translation_placeholders=values,
                 ) from error
             finally:
+                self._running_effect = None
+                if self._effect is effect:
+                    self._effect = None
                 if self.counter != start or self._reply_seq != before:
                     await self._async_persist_counter(update_entry=self._reply_seq != before)
 
@@ -606,20 +683,16 @@ class B509Z2Device:
         if self.mains.state == "likely_off":
             raise HomeAssistantError(translation_domain=DOMAIN, translation_key="no_mains")
 
-    async def send_frame(
-        self,
-        command: str,
-        value: int | tuple[int, int, int] | None = None,
-        *,
-        wait: float = 0.25,
-    ) -> datetime:
-        """Retry one counter correction and return the final burst's start time."""
-        ping = command == "bootstrap"
-        prefix = "03" + self._prefix[2:] if ping else self._prefix
-        for attempt in range(2):
-            async with self.adapter.lock:
+    async def _burst(
+        self, prefix: str, command: str, value: int | tuple[int, int, int] | None, ping: bool
+    ) -> tuple[int, int, datetime]:
+        """Rediscover a missing controller once before a write has started."""
+        for route in range(2):
+            async with self.adapter.radio():
+                index = self.adapter.index
                 if self._unloaded:
                     raise HomeAssistantError("This bulb has been unloaded")
+                self._check_effect()
                 self._require_power()
                 before = self._reply_seq
                 self._reply_event.clear()
@@ -635,15 +708,51 @@ class B509Z2Device:
                         value,
                         BOOTSTRAP_SECONDS if ping else self.settings.burst_ms / 1000,
                     )
+                except ManagementError as error:
+                    if (
+                        not self.adapter.automatic
+                        or route
+                        or error.status != 0x11
+                        or error.opcode
+                        not in (
+                            MGMT_OP_READ_INFO,
+                            MGMT_OP_READ_ADV_FEATURES,
+                            MGMT_OP_ADD_EXT_ADV_PARAMS,
+                        )
+                    ):
+                        raise
+                    missing = error
                 except asyncio.CancelledError:
                     if before == self._reply_seq:
                         self.counter = (sent + 1) & 0xFFFFFF
                     raise
+                else:
+                    return before, sent, started
+            # These errors precede the advertising data. Never repeat a burst
+            # on another controller after an ambiguous write or a timeout.
+            await self.adapter.async_check()
+            if self.adapter.index == index or self.adapter.status != "ready":
+                raise missing
+        raise AssertionError("unreachable")
+
+    async def send_frame(
+        self,
+        command: str,
+        value: int | tuple[int, int, int] | None = None,
+        *,
+        wait: float = 0.25,
+    ) -> datetime:
+        """Retry one counter correction and return the final burst's start time."""
+        ping = command == "bootstrap"
+        prefix = "03" + self._prefix[2:] if ping else self._prefix
+        for attempt in range(2):
+            before, sent, started = await self._burst(prefix, command, value, ping)
             if self._reply_seq == before:
                 # Reserve the next number before waiting. A late correction
                 # supersedes it, even if the caller cancels during the wait.
                 self.counter = (sent + 1) & 0xFFFFFF
             corrected = await self._async_wait_for_reply(before, wait)
+            self._check_effect()
             self._require_power()
             if not corrected or ping:
                 return started
@@ -666,9 +775,12 @@ class B509Z2Device:
         async with self.operation():
             with self.activity.measure("recovery"):
                 await self.send_frame("bootstrap", wait=PING_WAIT_SECONDS)
-                await self.send_frame("on", wait=REPLY_WAIT_SECONDS)
                 self.activity.mode_uncertain = True
-                self.activity.set_power(True, "recovery")
+                if self.activity.night_mode:
+                    await self.light.async_apply_night(recover=True)
+                else:
+                    await self.send_frame("on", wait=REPLY_WAIT_SECONDS)
+                    self.activity.set_power(True, "recovery")
 
     async def async_mark_power(self, on: bool) -> None:
         """Correct only the HA estimate, ordered with normal power actions."""
@@ -681,7 +793,9 @@ class B509Z2Device:
 async def _async_options_changed(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Reload only this bulb when options change. Counter updates also notify us."""
     device = hass.data.get(DOMAIN, {}).get(entry.entry_id)
-    if device is not None and device.settings != Settings.from_entry(entry):
+    if device is not None and (
+        device.settings != Settings.from_entry(entry) or device._key != entry.data[CONF_KEY]
+    ):
         await hass.config_entries.async_reload(entry.entry_id)
 
 
@@ -702,7 +816,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
         device.mains.start()
         entry.async_on_unload(entry.add_update_listener(_async_options_changed))
+        device.adapter.restore_binding(saved.get("adapter_binding"))
         await device.adapter.async_attach(entry.entry_id)
+        if device.adapter.identity or saved.get("adapter_binding"):
+            device.save_settings()
         device.start_listening()
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     except BaseException:
@@ -716,6 +833,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload Tuya Beacon P1 config entry."""
     device: B509Z2Device = hass.data[DOMAIN][entry.entry_id]
+    device.cancel_effect()
     async with device._lock:
         unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
         if unloaded:
