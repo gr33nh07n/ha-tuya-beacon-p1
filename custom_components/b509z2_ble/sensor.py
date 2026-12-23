@@ -1,4 +1,4 @@
-"""Read-only diagnostics for the receiver and local Bluetooth transmitter."""
+"""Switch-off timer, receiver and Bluetooth transmitter sensors."""
 
 from __future__ import annotations
 
@@ -13,7 +13,11 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import SIGNAL_STRENGTH_DECIBELS_MILLIWATT, EntityCategory
+from homeassistant.const import (
+    SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+    EntityCategory,
+    UnitOfTime,
+)
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_track_time_interval
@@ -56,12 +60,13 @@ async def async_setup_entry(
 ) -> None:
     """Add the diagnostics and discover proxy sensors on the existing bulb."""
     device: B509Z2Device = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities(
+    entities = [
         LastSeenSensor(device, description)
         if description.key == "last_seen"
         else B509Z2Sensor(device, description)
         for description in SENSORS
-    )
+    ]
+    async_add_entities([*entities, TimerRemainingSensor(device)])
 
     if not device.listening:
         return
@@ -202,3 +207,35 @@ class LastSeenSensor(B509Z2Sensor, RestoreSensor):
             ):
                 self._device.last_seen = when
         await super().async_added_to_hass()
+
+
+class TimerRemainingSensor(SensorEntity):
+    """Time left on the bulb's timer, estimated from the last command or report."""
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_translation_key = "timer_remaining"
+    _attr_device_class = SensorDeviceClass.DURATION
+    _attr_native_unit_of_measurement = UnitOfTime.SECONDS
+    _attr_icon = "mdi:timer-sand"
+    _attr_assumed_state = True
+
+    def __init__(self, device: B509Z2Device) -> None:
+        self._timer = device.timer
+        self._attr_unique_id = f"{device.entry.entry_id}_timer_remaining"
+        self._attr_device_info = device.device_info
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(self._timer.subscribe(self._refresh))
+
+    @callback
+    def _refresh(self, _expired: bool) -> None:
+        self.async_write_ha_state()
+
+    @property
+    def native_value(self) -> int:
+        return self._timer.remaining
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        return {"finishes_at": self._timer.end.isoformat() if self._timer.end else None}

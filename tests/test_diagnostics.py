@@ -216,11 +216,13 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         await self.radio.async_attach("one")
         entities = []
         await sensor.async_setup_entry(self.hass, self.entry, entities.extend)
-        self.assertEqual([s.native_value for s in entities], [None, None, "hci0", "ready"])
-        self.assertEqual(len({s.unique_id for s in entities}), 4)
+        self.assertEqual([s.native_value for s in entities], [None, None, "hci0", "ready", 0])
+        self.assertEqual(len({s.unique_id for s in entities}), 5)
         for s in entities:
             self.assertEqual(s.device_info, self.device.device_info)
-            self.assertEqual(s.entity_category, EntityCategory.DIAGNOSTIC)
+            self.assertEqual(
+                s.entity_category, None if s is entities[4] else EntityCategory.DIAGNOSTIC
+            )
             self.assertFalse(s.should_poll)
         self.assertEqual(entities[2].extra_state_attributes["free_slots"], 5)
 
@@ -410,7 +412,7 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         entities = []
         await sensor.async_setup_entry(self.hass, self.entry, entities.extend)
         lookup.assert_called_once_with(self.hass, self.entry.data["mac"], connectable=False)
-        self.assertEqual(len(entities), 6)
+        self.assertEqual(len(entities), 7)
         first, second = entities[-2:]
         self.assertEqual([first.native_value, second.native_value], [-55, -70])
         self.assertEqual(first.extra_state_attributes["receiver"], "proxy-a")
@@ -445,7 +447,7 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         ]
         refresh()
         original.async_write_ha_state.assert_not_called()
-        self.assertEqual(len(entities), 6)
+        self.assertEqual(len(entities), 7)
         self.assertNotEqual(entities[-1].unique_id, original.unique_id)
         clock.monotonic.return_value = 1090
         refresh()
@@ -455,6 +457,6 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entities[-1].native_value, -85)
         self.device.proxy_readings.return_value = [ProxyReading("a", "one", 1088, -70)]
         refresh()
-        self.assertEqual(len(entities), 6)
+        self.assertEqual(len(entities), 7)
         self.assertEqual(original.native_value, -70)
         self.assertEqual(original.async_write_ha_state.call_count, 2)

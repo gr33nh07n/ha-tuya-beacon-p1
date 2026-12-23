@@ -22,18 +22,17 @@ from homeassistant.util import dt as dt_util
 from .adapter import AdapterMonitor
 from .const import (
     BOOTSTRAP_SECONDS,
-    CONF_ADAPTER,
     CONF_COUNTER,
     CONF_KEY,
     CONF_MAC,
     CONF_PREFIX,
-    DEFAULT_SECONDS,
     DOMAIN,
     HEARTBEAT_TIMEOUT_SECONDS,
     PING_WAIT_SECONDS,
     REPLY_WAIT_SECONDS,
     STORAGE_VERSION,
 )
+from .countdown import MAX_COUNTDOWN, Countdown
 from .protocol import (
     TUYA_BEACON_P1_COMPANY_ID,
     adv_name_from_mac,
@@ -47,6 +46,7 @@ from .protocol import (
     prefix_from_mac,
     transmit,
 )
+from .settings import Settings
 
 try:
     from homeassistant.components import bluetooth
@@ -80,11 +80,15 @@ class B509Z2Device:
 
     hass: HomeAssistant
     entry: ConfigEntry
-    store: Store[dict[str, int]]
+    store: Store[dict[str, int | str]]
     counter: int
 
     def __post_init__(self) -> None:
-        self._adapter = self.entry.data[CONF_ADAPTER]
+        self.settings = Settings.from_entry(self.entry)
+        self._adapter = self.settings.adapter
+        self.timer = Countdown(self.hass)
+        self.timer.subscribe(self._timer_expired)
+        self._control_sequence = 0
         self._lock = asyncio.Lock()
         adapters = self.hass.data.setdefault(f"{DOMAIN}_adapters", {})
         self.adapter = adapters.setdefault(self._adapter, AdapterMonitor(self.hass, self._adapter))
@@ -265,6 +269,7 @@ class B509Z2Device:
     def stop_listening(self) -> None:
         """Unregister passive BLE scan callbacks."""
         self._unloaded = True
+        self.timer.stop()
         if self._cancel_expiry is not None:
             self._cancel_expiry()
             self._cancel_expiry = None
@@ -401,6 +406,11 @@ class B509Z2Device:
                 dp_type,
                 dp_data.hex(),
             )
+            if dp_id == 7 and dp_type == 2 and len(dp_data) == 4:
+                seconds = int.from_bytes(dp_data, "big")
+                if seconds <= MAX_COUNTDOWN:
+                    self.timer.set_seconds(seconds, start=seen_at)
+                    self.store.async_delay_save(self._storage_data, 1)
             for listener in list(self._dp_listeners):
                 listener(dp_id, dp_type, dp_data)
             return
@@ -449,11 +459,24 @@ class B509Z2Device:
         if not self._lock.locked():
             self.hass.async_create_task(self._async_persist_counter(update_entry=True))
 
+    @callback
+    def _timer_expired(self, expired: bool) -> None:
+        if expired:
+            self.store.async_delay_save(self._storage_data, 1)
+
+    @callback
+    def _storage_data(self) -> dict[str, int | str]:
+        data: dict[str, int | str] = {"next_counter": self.counter}
+        if self.timer.end is not None:
+            data["timer_end"] = self.timer.end.isoformat()
+            data["timer_seconds"] = self.timer.duration
+        return data
+
     async def _async_persist_counter(self, *, update_entry: bool = False) -> None:
         """Persist the current next_counter to storage (and optionally entry.data)."""
         if self._unloaded:
             return
-        await self.store.async_save({"next_counter": self.counter})
+        await self.store.async_save(self._storage_data())
         if update_entry:
             data = {**self.entry.data, CONF_PREFIX: self._prefix, CONF_COUNTER: self.counter}
             if self._mac_bytes is not None:
@@ -509,9 +532,16 @@ class B509Z2Device:
             return self._reply_seq != before_seq
         return self._reply_seq != before_seq
 
+    @property
+    def control_sequence(self) -> int:
+        """A power, timer or recovery command separates adjacent slider changes."""
+        return self._control_sequence
+
     @asynccontextmanager
-    async def operation(self) -> AsyncIterator[None]:
+    async def operation(self, *, adjusting: bool = False) -> AsyncIterator[None]:
         """Keep a complete user action together, including its state update."""
+        if not adjusting:
+            self._control_sequence += 1
         async with self._lock:
             if self._unloaded:
                 raise HomeAssistantError("This bulb has been unloaded")
@@ -539,8 +569,8 @@ class B509Z2Device:
         value: int | tuple[int, int, int] | None = None,
         *,
         wait: float = 0.25,
-    ) -> None:
-        """Send within an operation. Retry once after a counter correction."""
+    ) -> datetime:
+        """Retry one counter correction and return the final burst's start time."""
         ping = command == "bootstrap"
         prefix = "03" + self._prefix[2:] if ping else self._prefix
         for attempt in range(2):
@@ -550,9 +580,16 @@ class B509Z2Device:
                 before = self._reply_seq
                 self._reply_event.clear()
                 sent = self.counter
+                started = dt_util.utcnow()
+                if command == "time_sync":
+                    value = int(started.timestamp())
                 try:
                     await self._async_transmit_frame(
-                        prefix, sent, command, value, BOOTSTRAP_SECONDS if ping else DEFAULT_SECONDS
+                        prefix,
+                        sent,
+                        command,
+                        value,
+                        BOOTSTRAP_SECONDS if ping else self.settings.burst_ms / 1000,
                     )
                 except asyncio.CancelledError:
                     if before == self._reply_seq:
@@ -562,12 +599,20 @@ class B509Z2Device:
                 # Reserve the next number before waiting. A late correction
                 # supersedes it, even if the caller cancels during the wait.
                 self.counter = (sent + 1) & 0xFFFFFF
-            if not await self._async_wait_for_reply(before, wait):
-                return
-            if ping:
-                return
+            if not await self._async_wait_for_reply(before, wait) or ping:
+                return started
             if attempt:
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="sync_failed")
+
+    async def async_set_countdown(self, seconds: int) -> None:
+        """Synchronise the bulb clock before a new timer. Zero cancels immediately."""
+        if not 0 <= seconds <= MAX_COUNTDOWN:
+            raise ValueError("Invalid timer duration")
+        async with self.operation():
+            if seconds:
+                await self.send_frame("time_sync")
+            start = await self.send_frame("countdown", seconds)
+            self.timer.set_seconds(seconds, start=start)
 
     async def async_recover_after_power_loss(self) -> None:
         """Resynchronise and turn on without interleaving other actions."""
@@ -576,15 +621,24 @@ class B509Z2Device:
             await self.send_frame("on", wait=REPLY_WAIT_SECONDS)
 
 
+async def _async_options_changed(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Reload only this bulb when options change. Counter updates also notify us."""
+    device = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    if device is not None and device.settings != Settings.from_entry(entry):
+        await hass.config_entries.async_reload(entry.entry_id)
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Tuya Beacon P1 from a config entry."""
     hass.data.setdefault(DOMAIN, {})
-    store = Store[dict[str, int]](hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
+    store = Store[dict[str, int | str]](hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
     saved = await store.async_load() or {}
     counter = int(saved.get("next_counter", entry.data[CONF_COUNTER]))
     device = B509Z2Device(hass, entry, store, counter)
     hass.data[DOMAIN][entry.entry_id] = device
     try:
+        device.timer.restore(saved.get("timer_end"), saved.get("timer_seconds"))
+        entry.async_on_unload(entry.add_update_listener(_async_options_changed))
         await device.adapter.async_attach(entry.entry_id)
         device.start_listening()
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -605,4 +659,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             device.stop_listening()
             device.adapter.detach(entry.entry_id)
             hass.data[DOMAIN].pop(entry.entry_id)
+            # Flush any pending timer report before a new Store reads the entry.
+            await device.store.async_save(device._storage_data())
         return unloaded

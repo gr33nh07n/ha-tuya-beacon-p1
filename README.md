@@ -4,6 +4,76 @@ Local, cloud-free Home Assistant custom integration for **Tuya Beacon P1** smart
 
 Unlike standard Tuya BLE devices (supported by `ha_tuya_ble`), Tuya Beacon P1 bulbs do **not** use GATT connections. They communicate via encrypted, connectionless BLE advertisements (XXTEA + CRC-8).
 
+## What changed in 0.9.0
+
+Open **Settings → Devices & services**. Find **Tuya Beacon P1 (B509Z2)** and
+select **Configure** on the bulb entry. Each bulb has its own settings. Saving
+a change reloads that entry. You do not need to enter the Beacon key again.
+
+| Setting | Default | How to use it |
+|---|---|---|
+| Local Bluetooth adapter index | Existing adapter | Use the number in the detected adapter name. For example, enter `0` for `hci0`. |
+| Restore last known light state | On | Keep the last power state, brightness, white temperature, colour and active mode across reloads and restarts. |
+| Warmest white | 2000 K | Enter the measured colour temperature at the warm end. |
+| Coolest white | 6500 K | Enter the measured colour temperature at the cool end. |
+| Reverse white temperature control | Off | Enable this if the bulb gets cooler as you select a warmer white. |
+| Combine slider changes within | 75 ms | Use 0–300 ms. Set 0 to send each change separately. |
+| Bluetooth transmission duration | 500 ms | Use 300–1500 ms. Shorter transmissions can miss the bulb. Keep the default if reception is unreliable. |
+
+### Restoring the light
+
+Restoration changes the display in Home Assistant. It sends no Bluetooth
+commands. Home Assistant also remembers the last brightness and both colour
+settings while the light is off. If you upgrade from a version that did not
+save the light state, the first startup may show the light as off. Use the
+light control once to establish the desired state.
+
+The bulb usually sends a heartbeat without reporting its power or colour.
+If another controller changes the light while Home Assistant is offline,
+the restored state can differ from what you see.
+
+### Calibrating white
+
+Use measured endpoints between 1000 K and 12000 K. The warm value must be
+lower than the cool value. For example, if the endpoints measure 2700 K
+and 5700 K, the middle of the slider represents 4200 K. The same mapping
+applies to commands and temperature reports. Calibration changes the scale
+in Home Assistant. The physical range of the LEDs stays the same.
+
+### Setting a switch-off timer
+
+1. With the light on, set **Switch-off timer** to 1–86400 seconds.
+2. Check **Time remaining** on the device page. The `finishes_at` attribute
+   gives the estimated finish time.
+3. To stop the timer early, press **Cancel switch-off timer** or set the
+   duration to 0. Switching off the light from this integration also
+   cancels a known active timer.
+
+The integration sends the clock time before a new countdown. The bulb runs
+the timer. The editable duration stays still while **Time remaining** updates
+every 30 seconds and every second in the final minute. Replacing the timer
+sets a new deadline. Home Assistant saves the deadline separately from the
+light state and resumes the display after a restart. It never restarts the
+hardware countdown automatically.
+
+At expiry, Home Assistant assumes the light switched off. The display
+cannot prove that the bulb received the command. A lost transmission,
+a mains power cut or another controller can change the outcome.
+
+### Moving the sliders
+
+When brightness, colour or white temperature changes overlap, the integration
+combines them before the next transmission. The latest brightness and the
+last requested colour mode take priority. Changes that arrive while a
+transmission is in progress can share the next one. Power, timer and recovery
+actions keep their place in the queue. You can still repeat a command after
+the previous one finishes.
+
+With an idle radio, a single slider change waits for the configured merge
+time. The integration keeps the 250 ms counter correction window.
+If the controller lacks fast advertising intervals, it uses at least 1.6 s
+per transmission. The recovery ping keeps its own timing.
+
 ## Colour changes in 0.8.6
 
 When switching between white and colour, the integration sends the new settings
@@ -95,11 +165,11 @@ Tests use simulated radio traffic.
 ## Features
 
 - **Full RGB + CCT light (`COLOR_TEMP` + `HS`)**: power, white brightness (`10–1000`), white colour temperature (`2000–6500 K`), and HSV colour (`DP 11` + `work_mode` `DP 2`).
-- **Countdown timer (`number`)**: `DP 7` (`0–86400` seconds).
+- **Switch-off timer** with clock synchronisation, a remaining time sensor and a cancel button.
 - **Connectivity sensor (`binary_sensor`)**: tracks the bulb's periodic encrypted `0xD007` heartbeat (~15–25 s interval, 90 s timeout) to show whether Home Assistant is receiving verified packets.
 - **Automatic counter resync (`SnReplyResp`)**: listens passively for encrypted `0xD007` `SnReplyResp` packets from the bulb and automatically updates the rolling 24-bit counter (and retries once) after power loss or accidental Tuya app usage.
 - **Blackout recovery button (`button`)**: sends a P1 ping (`0x03`), waits for `SnReplyResp` to resync the 24-bit counter, and turns the bulb on (`0x07`).
-- **Fast BlueZ transmission**: uses BlueZ Management extended advertising with explicit `100–120 ms` intervals (`MGMT_ADV_PARAM_INTERVALS`) and `0.5 s` burst duration (with automatic fallback to `1.6 s` on older kernels/controllers).
+- **Fast BlueZ transmission**: uses BlueZ Management extended advertising with explicit `100–120 ms` intervals (`MGMT_ADV_PARAM_INTERVALS`) and a default `0.5 s` burst duration (with automatic fallback to `1.6 s` on older kernels/controllers).
 
 ## Requirements
 
@@ -151,7 +221,7 @@ Go to **Settings → Devices & services → Add integration** and search for **T
 | `4` | Int (`2`) | 4 (BE) | `temp_value_v2` | `0..1000` (`2000–6500 K`) |
 | `7` | Int (`2`) | 4 (BE) | `countdown_1` | `0..86400` seconds |
 | `11` | Raw (`0`) | 4 | HSV colour | `[H u16 BE 0..360][S u8 0..100][V u8 0..100]` |
-| `18` | Raw (`0`) | 6 | Time sync (app) | `00 64 [unix_ts u32 BE]` (observed before countdown in Tuya app) |
+| `18` | Raw (`0`) | 6 | Time sync | `00 64 [unix_ts u32 BE]` (sent before starting the countdown) |
 
 ## Protocol Overview
 

@@ -32,6 +32,9 @@
     "button": {
       "recover_after_power_loss": {
         "name": "Risincronizza e accendi dopo blackout"
+      },
+      "cancel_countdown": {
+        "name": "Annulla timer spegnimento"
       }
     },
     "number": {
@@ -66,6 +69,9 @@
       },
       "proxy_rssi": {
         "name": "RSSI tramite {receiver}"
+      },
+      "timer_remaining": {
+        "name": "Tempo rimanente"
       }
     }
   },
@@ -135,6 +141,39 @@
     "receiver_unavailable": {
       "title": "Ricezione Bluetooth non disponibile per {name}",
       "description": "Controlla l’integrazione Bluetooth di Home Assistant. Ricarica la voce della lampadina dopo l’avvio del Bluetooth. La potenza del segnale e la sincronizzazione del contatore richiedono un ricevitore funzionante."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Impostazioni della lampadina",
+        "description": "Adattatori Bluetooth locali rilevati — {adapters}. La modifica delle impostazioni ricarica questa lampadina.",
+        "data": {
+          "adapter": "Indice dell’adattatore Bluetooth locale",
+          "restore_state": "Ripristina l’ultimo stato noto della luce",
+          "warm_kelvin": "Bianco più caldo",
+          "cool_kelvin": "Bianco più freddo",
+          "reverse_temperature": "Inverti il controllo della temperatura",
+          "slider_window_ms": "Combina le modifiche dei cursori entro",
+          "advertising_ms": "Durata della trasmissione Bluetooth"
+        },
+        "data_description": {
+          "adapter": "Usa 0 per hci0. I proxy Bluetooth possono solo ricevere questi pacchetti.",
+          "restore_state": "Ripristina accensione, luminosità e colore in Home Assistant. Non invia comandi all’avvio.",
+          "warm_kelvin": "Inserisci la temperatura misurata al limite caldo. Il valore predefinito è 2000 K.",
+          "cool_kelvin": "Inserisci la temperatura misurata al limite freddo. Il valore predefinito è 6500 K.",
+          "reverse_temperature": "Attiva solo se la luce diventa più fredda quando selezioni un bianco più caldo.",
+          "slider_window_ms": "Inizia con 75 ms. Imposta 0 per inviare ogni modifica separatamente.",
+          "advertising_ms": "Inizia con 500 ms. Durate più brevi riducono la latenza ma possono causare la perdita di comandi a distanza."
+        }
+      }
+    },
+    "error": {
+      "invalid_range": "Il bianco più freddo deve avere un valore in kelvin superiore al bianco più caldo.",
+      "whole_number": "Inserisci un numero intero."
+    },
+    "abort": {
+      "entry_missing": "Questa lampadina non è più configurata."
     }
   }
 }

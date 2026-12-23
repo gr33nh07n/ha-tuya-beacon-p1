@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import voluptuous as vol
 from homeassistant import config_entries
+from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
+from homeassistant.helpers import selector
 
 from .const import (
     CONF_ADAPTER,
@@ -19,6 +21,15 @@ from .const import (
     DOMAIN,
 )
 from .protocol import detect_adapters, format_mac, normalize_mac, prefix_from_mac
+from .settings import (
+    CONF_BURST,
+    CONF_COOL,
+    CONF_MERGE,
+    CONF_RESTORE,
+    CONF_REVERSE,
+    CONF_WARM,
+    Settings,
+)
 
 
 def _validate(data: dict) -> str | None:
@@ -43,6 +54,12 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle Tuya Beacon P1 configuration."""
 
     VERSION = 1
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: config_entries.ConfigEntry) -> OptionsFlow:
+        """Keep the Beacon key and the device identity out of the options form."""
+        return OptionsFlow()
 
     async def async_step_user(self, user_input: dict | None = None) -> FlowResult:
         errors: dict[str, str] = {}
@@ -90,4 +107,58 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             description_placeholders={
                 "adapters": ", ".join(f"hci{i}" for i in indexes) or "—",
             },
+        )
+
+
+def _number(low: int, high: int, unit: str | None = None) -> selector.NumberSelector:
+    config = selector.NumberSelectorConfig(
+        min=low, max=high, step=1, mode=selector.NumberSelectorMode.BOX
+    )
+    if unit:
+        config["unit_of_measurement"] = unit
+    return selector.NumberSelector(config)
+
+
+class OptionsFlow(config_entries.OptionsFlow):
+    """Configure the local radio and the bulb's white temperature range."""
+
+    async def async_step_init(self, user_input: dict | None = None) -> FlowResult:
+        entry = self.hass.config_entries.async_get_entry(self.handler)
+        if entry is None:
+            return self.async_abort(reason="entry_missing")
+        current = Settings.from_entry(entry)
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_ADAPTER, default=current.adapter): _number(0, 65534),
+                vol.Required(CONF_RESTORE, default=current.restore): bool,
+                vol.Required(CONF_WARM, default=current.warm): _number(1000, 12000, "K"),
+                vol.Required(CONF_COOL, default=current.cool): _number(1000, 12000, "K"),
+                vol.Required(CONF_REVERSE, default=current.reverse): bool,
+                vol.Required(CONF_MERGE, default=current.window_ms): _number(0, 300, "ms"),
+                vol.Required(CONF_BURST, default=current.burst_ms): _number(300, 1500, "ms"),
+            }
+        )
+        errors = {}
+        if user_input is not None:
+            values = schema(user_input)
+            for key in (CONF_ADAPTER, CONF_WARM, CONF_COOL, CONF_MERGE, CONF_BURST):
+                if not float(values[key]).is_integer():
+                    errors[key] = "whole_number"
+                else:
+                    values[key] = int(values[key])
+            if values[CONF_WARM] >= values[CONF_COOL]:
+                errors[CONF_COOL] = "invalid_range"
+            if not errors:
+                return self.async_create_entry(title="", data=values)
+            schema = self.add_suggested_values_to_schema(schema, user_input)
+
+        try:
+            indexes = await self.hass.async_add_executor_job(detect_adapters)
+        except (OSError, RuntimeError):
+            indexes = ()
+        return self.async_show_form(
+            step_id="init",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders={"adapters": ", ".join(f"hci{i}" for i in indexes) or "—"},
         )

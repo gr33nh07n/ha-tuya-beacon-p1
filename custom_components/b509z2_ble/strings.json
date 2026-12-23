@@ -32,6 +32,9 @@
     "button": {
       "recover_after_power_loss": {
         "name": "Resynchronise and turn on after power loss"
+      },
+      "cancel_countdown": {
+        "name": "Cancel switch-off timer"
       }
     },
     "number": {
@@ -66,6 +69,9 @@
       },
       "proxy_rssi": {
         "name": "RSSI via {receiver}"
+      },
+      "timer_remaining": {
+        "name": "Time remaining"
       }
     }
   },
@@ -135,6 +141,39 @@
     "receiver_unavailable": {
       "title": "Bluetooth reception is unavailable for {name}",
       "description": "Check the Home Assistant Bluetooth integration. Reload this bulb entry after Bluetooth starts. Signal strength and counter corrections require a working receiver."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Bulb settings",
+        "description": "Detected local Bluetooth adapters — {adapters}. Saving changed settings reloads this bulb.",
+        "data": {
+          "adapter": "Local Bluetooth adapter index",
+          "restore_state": "Restore last known light state",
+          "warm_kelvin": "Warmest white",
+          "cool_kelvin": "Coolest white",
+          "reverse_temperature": "Reverse white temperature control",
+          "slider_window_ms": "Combine slider changes within",
+          "advertising_ms": "Bluetooth transmission duration"
+        },
+        "data_description": {
+          "adapter": "Use 0 for hci0. Bluetooth proxies only receive these commands.",
+          "restore_state": "Restore power, brightness and colour in Home Assistant. This sends no commands at startup.",
+          "warm_kelvin": "Enter the measured temperature at the warm end. The default is 2000 K.",
+          "cool_kelvin": "Enter the measured temperature at the cool end. The default is 6500 K.",
+          "reverse_temperature": "Enable only if the bulb gets cooler when you select a warmer white.",
+          "slider_window_ms": "Start with 75 ms. Set 0 to send every change separately.",
+          "advertising_ms": "Start with 500 ms. Shorter bursts can reduce latency but may miss commands at long range."
+        }
+      }
+    },
+    "error": {
+      "invalid_range": "The coolest white must have a higher Kelvin value than the warmest white.",
+      "whole_number": "Enter a whole number."
+    },
+    "abort": {
+      "entry_missing": "This bulb is no longer configured."
     }
   }
 }

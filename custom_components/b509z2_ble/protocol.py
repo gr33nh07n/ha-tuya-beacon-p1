@@ -282,6 +282,10 @@ def _klv(command: str, value: int | tuple[int, int, int] | None) -> bytes:
         if not isinstance(value, int) or not 0 <= value <= 1000:
             raise ValueError("temperature must be 0..1000")
         return bytes((4, 2, 4)) + value.to_bytes(4, "big")
+    if command == "time_sync":
+        if not isinstance(value, int) or not 0 <= value <= 0xFFFFFFFF:
+            raise ValueError("time_sync must be a Unix timestamp in seconds")
+        return bytes((18, 0, 6, 0, 100)) + value.to_bytes(4, "big")
     if command == "countdown":
         if not isinstance(value, int) or not 0 <= value <= 86400:
             raise ValueError("countdown must be 0..86400 seconds")

@@ -1,4 +1,4 @@
-"""Recovery button for B509Z2 BLE Beacon."""
+"""Power recovery and timer controls for B509Z2 BLE Beacon."""
 
 from __future__ import annotations
 
@@ -14,9 +14,9 @@ from .const import DOMAIN
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
-    """Set up the recovery button."""
+    """Set up the bulb buttons."""
     device: B509Z2Device = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([B509Z2RecoveryButton(entry, device)])
+    async_add_entities([B509Z2RecoveryButton(entry, device), CancelCountdownButton(device)])
 
 
 class B509Z2RecoveryButton(ButtonEntity):
@@ -37,3 +37,19 @@ class B509Z2RecoveryButton(ButtonEntity):
     async def async_press(self) -> None:
         """Send the captured bootstrap followed immediately by ON."""
         await self._device.async_recover_after_power_loss()
+
+
+class CancelCountdownButton(ButtonEntity):
+    """Cancel a running hardware timer, including one started elsewhere."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "cancel_countdown"
+    _attr_icon = "mdi:timer-cancel-outline"
+
+    def __init__(self, device: B509Z2Device) -> None:
+        self._device = device
+        self._attr_unique_id = f"{device.entry.entry_id}_cancel_countdown"
+        self._attr_device_info = device.device_info
+
+    async def async_press(self) -> None:
+        await self._device.async_set_countdown(0)
