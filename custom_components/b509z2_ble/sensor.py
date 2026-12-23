@@ -26,6 +26,7 @@ from homeassistant.util import dt as dt_util
 from . import B509Z2Device, ProxyReading
 from .adapter import HEALTH_STATES
 from .const import DOMAIN, HEARTBEAT_TIMEOUT_SECONDS
+from .shared_switch import PowerEvent
 
 SENSORS = (
     SensorEntityDescription(
@@ -66,7 +67,7 @@ async def async_setup_entry(
         else B509Z2Sensor(device, description)
         for description in SENSORS
     ]
-    async_add_entities([*entities, TimerRemainingSensor(device)])
+    async_add_entities([*entities, TimerRemainingSensor(device), MainsPowerSensor(device)])
 
     if not device.listening:
         return
@@ -207,6 +208,34 @@ class LastSeenSensor(B509Z2Sensor, RestoreSensor):
             ):
                 self._device.last_seen = when
         await super().async_added_to_hass()
+
+
+class MainsPowerSensor(SensorEntity):
+    """Estimated mains supply, independent of whether the bulb emits light."""
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_translation_key = "mains_power"
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["likely_on", "likely_off"]
+    _attr_icon = "mdi:power-plug"
+    _attr_assumed_state = True
+
+    def __init__(self, device: B509Z2Device) -> None:
+        self._mains = device.mains
+        self._attr_unique_id = f"{device.entry.entry_id}_mains_power"
+        self._attr_device_info = device.device_info
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(self._mains.subscribe(self._refresh))
+
+    @callback
+    def _refresh(self, _event: PowerEvent | None) -> None:
+        self.async_write_ha_state()
+
+    @property
+    def native_value(self) -> str | None:
+        return self._mains.state
 
 
 class TimerRemainingSensor(SensorEntity):

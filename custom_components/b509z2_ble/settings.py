@@ -14,6 +14,7 @@ CONF_COOL = "cool_kelvin"
 CONF_REVERSE = "reverse_temperature"
 CONF_MERGE = "slider_window_ms"
 CONF_BURST = "advertising_ms"
+CONF_SIBLING = "sibling_light"
 
 DEFAULT_WARM = 2000
 DEFAULT_COOL = 6500
@@ -32,6 +33,7 @@ class Settings:
     reverse: bool = False
     window_ms: int = DEFAULT_WINDOW
     burst_ms: int = DEFAULT_BURST
+    sibling: str | None = None
 
     @classmethod
     def from_entry(cls, entry: ConfigEntry) -> Settings:
@@ -44,6 +46,7 @@ class Settings:
             reverse=options.get(CONF_REVERSE, False),
             window_ms=int(options.get(CONF_MERGE, DEFAULT_WINDOW)),
             burst_ms=int(options.get(CONF_BURST, DEFAULT_BURST)),
+            sibling=options.get(CONF_SIBLING),
         )
 
     def clamp(self, kelvin: int) -> int:

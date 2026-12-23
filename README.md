@@ -4,7 +4,55 @@ Local, cloud-free Home Assistant custom integration for **Tuya Beacon P1** smart
 
 Unlike standard Tuya BLE devices (supported by `ha_tuya_ble`), Tuya Beacon P1 bulbs do **not** use GATT connections. They communicate via encrypted, connectionless BLE advertisements (XXTEA + CRC-8).
 
-## What changed in 0.9.0
+## Shared wall switches in 0.9.1
+
+Open the bulb's device page. Under **Sensors**, **Mains power** estimates
+whether the fitting has power. A bulb can be powered while its light is off.
+
+| Mains power | Evidence |
+|---|---|
+| Likely on | A recent verified Bluetooth packet arrived from this bulb. |
+| Likely off | Both bulbs were reachable. Then Bluetooth reception expired and the selected light became unavailable within the same three-minute window. |
+| Unknown | Home Assistant has no fresh packet and cannot confirm a joint loss. This includes startup and Bluetooth silence alone. |
+
+The estimate uses the last reception time. Bluetooth expires after 90 seconds.
+The other bulb can take longer to become unavailable. During a short cut the
+estimate can stay at **Likely on**. A network fault affecting both bulbs can
+look like a power cut. **Never use this estimate to check electrical isolation.**
+
+### Configure the shared switch
+
+Use this option only if both bulbs share a mechanical wall switch and the
+Beacon bulb lights up when mains power returns.
+
+1. Open **Settings → Devices & services → Tuya Beacon P1 (B509Z2)**.
+2. Select **Configure** on the Beacon bulb.
+3. In **Light on the same wall switch**, select a single light that reports
+   its own availability. A Zigbee bulb with availability reporting works well.
+4. Save the settings. Allow time for a fresh Beacon heartbeat while the
+   other light is available. To disable this feature, clear the field and save.
+
+The setting is optional. Without it, **Mains power** can show **Likely on** or
+**Unknown**. The integration makes no changes to the light based on reception.
+
+With the setting enabled, a likely power cut changes the assumed light state
+to off. The integration checks for a large forward jump in the incoming
+heartbeat sequence when power returns. This can detect a brief interruption
+even if the other bulb still reports off. The other bulb must be available
+or return within 90 seconds of the restart heartbeat. If the sequence
+continues normally after both links fail, the previous light state resumes.
+
+The light's `power_source` attribute shows how the integration set its
+power state. `shared_switch` means an inferred cut or restart. `previous`
+means reception resumed without a restart. A command, bulb report or timer
+expiry takes priority over a pending recovery.
+
+The integration never sends a command in response to the shared switch.
+It keeps each bulb's power controls, brightness and colour independent.
+The estimate cannot confirm the actual light output or detect every restart.
+It needs live observations from the same Home Assistant session.
+
+## Bulb settings introduced in 0.9.0
 
 Open **Settings → Devices & services**. Find **Tuya Beacon P1 (B509Z2)** and
 select **Configure** on the bulb entry. Each bulb has its own settings. Saving

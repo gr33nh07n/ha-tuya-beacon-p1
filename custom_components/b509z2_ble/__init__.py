@@ -34,6 +34,7 @@ from .const import (
 )
 from .countdown import MAX_COUNTDOWN, Countdown
 from .protocol import (
+    TUYA_BEACON_P1_CMD_REPLY_GROUP,
     TUYA_BEACON_P1_COMPANY_ID,
     adv_name_from_mac,
     build_advertising_data,
@@ -47,6 +48,7 @@ from .protocol import (
     transmit,
 )
 from .settings import Settings
+from .shared_switch import MainsMonitor
 
 try:
     from homeassistant.components import bluetooth
@@ -86,6 +88,7 @@ class B509Z2Device:
     def __post_init__(self) -> None:
         self.settings = Settings.from_entry(self.entry)
         self._adapter = self.settings.adapter
+        self.mains = MainsMonitor(self.hass, self.settings.sibling)
         self.timer = Countdown(self.hass)
         self.timer.subscribe(self._timer_expired)
         self._control_sequence = 0
@@ -198,6 +201,7 @@ class B509Z2Device:
     @callback
     def _expire_heartbeat(self, _now: datetime) -> None:
         self._cancel_expiry = None
+        self.mains.expire()
         self._notify_heartbeat()
 
     @callback
@@ -270,6 +274,7 @@ class B509Z2Device:
         """Unregister passive BLE scan callbacks."""
         self._unloaded = True
         self.timer.stop()
+        self.mains.stop()
         if self._cancel_expiry is not None:
             self._cancel_expiry()
             self._cancel_expiry = None
@@ -384,6 +389,14 @@ class B509Z2Device:
             self.hass.async_create_task(self._async_persist_counter(update_entry=True))
 
         kind = parsed["kind"]
+        # Ignore delayed scanner batches when estimating a physical switch event.
+        if age < 5:
+            heartbeat = (
+                kind == "other"
+                and parsed["cmd"] == TUYA_BEACON_P1_CMD_REPLY_GROUP
+                and bytes(parsed["payload"]).startswith(b"\x02")
+            )
+            self.mains.received(received, int(parsed["recv_sn"]) if heartbeat else None)
 
         if kind == "dp_upload":
             recv_sn = int(parsed["recv_sn"])
@@ -619,6 +632,7 @@ class B509Z2Device:
         async with self.operation():
             await self.send_frame("bootstrap", wait=PING_WAIT_SECONDS)
             await self.send_frame("on", wait=REPLY_WAIT_SECONDS)
+            self.mains.override()
 
 
 async def _async_options_changed(hass: HomeAssistant, entry: ConfigEntry) -> None:

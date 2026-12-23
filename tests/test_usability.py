@@ -141,10 +141,14 @@ class SettingsTests(BulbTests):
         for lang in ("en", "it"):
             data = json.loads((root / "translations" / f"{lang}.json").read_text())
             step = data["options"]["step"]["init"]
-            self.assertEqual(set(step["data"]), set(form["data_schema"]({})))
+            self.assertEqual(set(step["data"]), set(form["data_schema"].schema))
             self.assertEqual(set(step["data_description"]), set(step["data"]))
             self.assertIn("cancel_countdown", data["entity"]["button"])
             self.assertIn("timer_remaining", data["entity"]["sensor"])
+            self.assertIn("invalid_sibling", data["options"]["error"])
+            self.assertEqual(
+                set(data["entity"]["sensor"]["mains_power"]["state"]), {"likely_on", "likely_off"}
+            )
 
     async def test_range_round_trip(self):
         for reverse in (False, True):

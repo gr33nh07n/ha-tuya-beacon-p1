@@ -27,9 +27,11 @@ from .settings import (
     CONF_MERGE,
     CONF_RESTORE,
     CONF_REVERSE,
+    CONF_SIBLING,
     CONF_WARM,
     Settings,
 )
+from .shared_switch import sibling_entry
 
 
 def _validate(data: dict) -> str | None:
@@ -120,7 +122,7 @@ def _number(low: int, high: int, unit: str | None = None) -> selector.NumberSele
 
 
 class OptionsFlow(config_entries.OptionsFlow):
-    """Configure the local radio and the bulb's white temperature range."""
+    """Configure the bulb, local radio and optional shared wall switch."""
 
     async def async_step_init(self, user_input: dict | None = None) -> FlowResult:
         entry = self.hass.config_entries.async_get_entry(self.handler)
@@ -136,6 +138,9 @@ class OptionsFlow(config_entries.OptionsFlow):
                 vol.Required(CONF_REVERSE, default=current.reverse): bool,
                 vol.Required(CONF_MERGE, default=current.window_ms): _number(0, 300, "ms"),
                 vol.Required(CONF_BURST, default=current.burst_ms): _number(300, 1500, "ms"),
+                vol.Optional(CONF_SIBLING): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain="light")
+                ),
             }
         )
         errors = {}
@@ -148,9 +153,18 @@ class OptionsFlow(config_entries.OptionsFlow):
                     values[key] = int(values[key])
             if values[CONF_WARM] >= values[CONF_COOL]:
                 errors[CONF_COOL] = "invalid_range"
+            if selected := values.get(CONF_SIBLING):
+                if sibling := sibling_entry(self.hass, selected):
+                    # Store the registry ID so a rename cannot redirect this setting.
+                    values[CONF_SIBLING] = sibling.id
+                else:
+                    errors[CONF_SIBLING] = "invalid_sibling"
             if not errors:
                 return self.async_create_entry(title="", data=values)
             schema = self.add_suggested_values_to_schema(schema, user_input)
+        elif current.sibling and (sibling := sibling_entry(self.hass, current.sibling)):
+            # An optional suggestion (not a default) lets the user clear the field.
+            schema = self.add_suggested_values_to_schema(schema, {CONF_SIBLING: sibling.entity_id})
 
         try:
             indexes = await self.hass.async_add_executor_job(detect_adapters)

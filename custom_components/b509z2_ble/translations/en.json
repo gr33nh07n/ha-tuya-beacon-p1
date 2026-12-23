@@ -72,6 +72,13 @@
       },
       "timer_remaining": {
         "name": "Time remaining"
+      },
+      "mains_power": {
+        "name": "Mains power",
+        "state": {
+          "likely_on": "Likely on",
+          "likely_off": "Likely off"
+        }
       }
     }
   },
@@ -155,7 +162,8 @@
           "cool_kelvin": "Coolest white",
           "reverse_temperature": "Reverse white temperature control",
           "slider_window_ms": "Combine slider changes within",
-          "advertising_ms": "Bluetooth transmission duration"
+          "advertising_ms": "Bluetooth transmission duration",
+          "sibling_light": "Light on the same wall switch"
         },
         "data_description": {
           "adapter": "Use 0 for hci0. Bluetooth proxies only receive these commands.",
@@ -164,13 +172,15 @@
           "cool_kelvin": "Enter the measured temperature at the cool end. The default is 6500 K.",
           "reverse_temperature": "Enable only if the bulb gets cooler when you select a warmer white.",
           "slider_window_ms": "Start with 75 ms. Set 0 to send every change separately.",
-          "advertising_ms": "Start with 500 ms. Shorter bursts can reduce latency but may miss commands at long range."
+          "advertising_ms": "Start with 500 ms. Shorter bursts can reduce latency but may miss commands at long range.",
+          "sibling_light": "Optional. Choose a bulb that becomes unavailable when the switch cuts power. Use this only if the Beacon bulb lights up when power returns. The two lights keep separate controls."
         }
       }
     },
     "error": {
       "invalid_range": "The coolest white must have a higher Kelvin value than the warmest white.",
-      "whole_number": "Enter a whole number."
+      "whole_number": "Enter a whole number.",
+      "invalid_sibling": "Choose an enabled, registered light that reports its own availability. Groups, templates and Beacon bulbs are unsuitable."
     },
     "abort": {
       "entry_missing": "This bulb is no longer configured."

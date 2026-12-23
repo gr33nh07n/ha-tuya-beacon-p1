@@ -16,6 +16,7 @@ from homeassistant.helpers.restore_state import RestoredExtraData, RestoreEntity
 
 from . import B509Z2Device
 from .const import DOMAIN
+from .shared_switch import PowerEvent
 
 # The device serialises actions. Let overlapping slider services enter together.
 PARALLEL_UPDATES = 0
@@ -69,6 +70,8 @@ class B509Z2Light(LightEntity, RestoreEntity):
         self._attr_unique_id = f"{entry.entry_id}_light"
         self._attr_device_info = device.device_info
         self._is_on = False
+        self._power_source = "initial"
+        self._before_loss: bool | None = None
         self._color_mode = ColorMode.COLOR_TEMP
         self._brightness = 255
         self._color_temp_kelvin = self._settings.cool
@@ -95,6 +98,9 @@ class B509Z2Light(LightEntity, RestoreEntity):
                 values = extra.as_dict() if extra else previous.attributes
                 self._restore_values(values)
                 self._is_on = previous.state == STATE_ON and not self._device.timer.expired
+                self._power_source = "timer" if self._device.timer.expired else "restored"
+        if self._settings.sibling:
+            self.async_on_remove(self._device.mains.subscribe(self._mains_changed))
         self.async_on_remove(self._device.add_dp_listener(self._handle_dp_update))
         self.async_on_remove(self._device.timer.subscribe(self._timer_changed))
 
@@ -118,20 +124,50 @@ class B509Z2Light(LightEntity, RestoreEntity):
             if values.get("color_mode") == ColorMode.HS:
                 self._color_mode = ColorMode.HS
 
+    @property
+    def extra_state_attributes(self) -> dict[str, str] | None:
+        if self._settings.sibling:
+            return {"power_source": self._power_source}
+        return None
+
+    @callback
+    def _mains_changed(self, event: PowerEvent | None) -> None:
+        """Change the estimate only. Never send frames or copy another light's settings."""
+        if event is None:
+            return
+        if event == "lost":
+            self._before_loss = self._is_on
+            self._is_on = False
+        elif event == "resume":
+            if self._before_loss is None:
+                return
+            self._is_on = self._before_loss
+        else:
+            self._is_on = True
+        self._power_source = "shared_switch" if event != "resume" else "previous"
+        self._attr_assumed_state = True
+        self.async_write_ha_state()
+
+    def _set_power(self, on: bool, source: str) -> None:
+        self._device.mains.override(reset=source != "command")
+        self._before_loss = None
+        self._is_on = on
+        self._power_source = source
+        self._attr_assumed_state = source != "bulb"
+        self.async_write_ha_state()
+
     @callback
     def _timer_changed(self, expired: bool) -> None:
-        if expired and self._is_on:
-            self._is_on = False
-            self._attr_assumed_state = True
-            self.async_write_ha_state()
+        if expired:
+            self._set_power(False, "timer")
 
     @callback
     def _handle_dp_update(self, dp_id: int, dp_type: int, dp_data: bytes) -> None:
         """Apply a decoded Tuya P1 DP upload report to Home Assistant state."""
         updated = False
         if dp_id == 1 and dp_type == 1 and len(dp_data) == 1:
-            self._is_on = dp_data[0] != 0
-            updated = True
+            self._set_power(dp_data[0] != 0, "bulb")
+            return
         elif dp_id == 2 and dp_type == 4 and len(dp_data) == 1:
             if dp_data[0] == 0:
                 self._color_mode = ColorMode.COLOR_TEMP
@@ -156,7 +192,9 @@ class B509Z2Light(LightEntity, RestoreEntity):
             self._color_mode = ColorMode.HS
             updated = True
         if updated:
-            self._attr_assumed_state = False
+            # A colour or level report does not confirm the inferred power state.
+            if not self._settings.sibling:
+                self._attr_assumed_state = False
             self.async_write_ha_state()
 
     @property
@@ -267,17 +305,13 @@ class B509Z2Light(LightEntity, RestoreEntity):
                 self._color_mode = ColorMode.COLOR_TEMP
         if brightness is not None:
             self._brightness = level
-        self._is_on = True
-        self._attr_assumed_state = True
-        self.async_write_ha_state()
+        self._set_power(True, "command")
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off the light."""
         async with self._device.operation():
             await self._device.send_frame("off")
-            self._is_on = False
-            self._attr_assumed_state = True
-            self.async_write_ha_state()
+            self._set_power(False, "command")
             if self._device.timer.end is not None:
                 await self._device.send_frame("countdown", 0)
                 self._device.timer.set_seconds(0)
